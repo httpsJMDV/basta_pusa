@@ -75,7 +75,21 @@ export interface CursorInfo {
   stillMs: number
 }
 
-export type CatCommand = 'sit' | 'walk' | 'sleep' | 'come' | 'feed' | 'treat' | 'laser'
+export type CatCommand =
+  | 'sit'
+  | 'walk'
+  | 'sleep'
+  | 'come'
+  | 'feed'
+  | 'treat'
+  | 'laser'
+  // tricks and answers, mostly from voice
+  | 'roll'
+  | 'dance'
+  | 'away'
+  | 'name'
+  | 'praise'
+  | 'refuse'
 
 type Mode =
   | 'idle'
@@ -92,6 +106,8 @@ type Mode =
   | 'sulk'
   | 'yawn'
   | 'stretch'
+  | 'roll'
+  | 'dance'
 
 type FallMotion = Extract<Motion, { kind: 'fall' }>
 
@@ -109,7 +125,9 @@ const EFFORT: Record<Mode, Activity> = {
   pounce: 'busy',
   sleep: 'sleep',
   yawn: 'rest',
-  stretch: 'rest'
+  stretch: 'rest',
+  roll: 'active',
+  dance: 'active'
 }
 
 /** Reflex settings. Distances in screen pixels, times in ms. */
@@ -215,7 +233,9 @@ export class Cat {
       eat: 'eating',
       sulk: 'sulking',
       yawn: 'yawning',
-      stretch: 'stretching'
+      stretch: 'stretching',
+      roll: 'rolling over',
+      dance: 'dancing'
     }
     if (this.mode === 'sleep' && this.bed) return 'sleeping in its bed'
     return this.state.laser ? 'playing laser' : words[this.mode]
@@ -395,7 +415,7 @@ export class Cat {
     const now = this.d.now()
     if (this.state.laser && now >= this.laserUntil) return this.stopLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
-    if (this.mode === 'crouch' || this.mode === 'yawn' || this.mode === 'stretch') return
+    if (['crouch', 'yawn', 'stretch', 'roll', 'dance'].includes(this.mode)) return
 
     const here = this.position()
     const s = this.d.world.screenAt(here)
@@ -450,12 +470,37 @@ export class Cat {
     if (c === 'laser') return this.toggleLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
     if (this.mode === 'crouch') return
-    if (c === 'feed') this.feed()
-    else if (c === 'treat') this.treat()
-    else if (c === 'sit') this.idle(this.rand(20_000, 30_000))
-    else if (c === 'walk') this.wander(false)
-    else if (c === 'sleep') this.sleep()
-    else this.comeHere()
+    switch (c) {
+      case 'feed':
+        return this.feed()
+      case 'treat':
+        return this.treat()
+      case 'sit':
+        return this.idle(this.rand(20_000, 30_000))
+      case 'walk':
+        return this.wander(false)
+      case 'sleep':
+        return this.sleep()
+      case 'roll':
+        this.trick('roll', 2600)
+        return this.chirp('caught')
+      case 'dance':
+        this.trick('dance', 3200)
+        return this.say('mrrp~ ♪')
+      case 'away':
+        return this.goAway()
+      case 'name':
+        return this.lookUp()
+      case 'praise':
+        this.affect({ affection: 1.5 })
+        this.d.onEvent?.('petted')
+        this.purr(2500)
+        return this.say(meowFor('petted', this.d.random))
+      case 'refuse':
+        return this.refuse()
+      default:
+        return this.comeHere()
+    }
   }
 
   setHidden(hidden: boolean): void {
@@ -693,6 +738,49 @@ export class Cat {
     // Arrive exactly on the target (no rounding drift).
     const at = { x: tx, y: floor }
     this.after(ms, () => (then ? then(at) : this.idle(undefined, at)))
+  }
+
+  // ---------- tricks and answers ----------
+
+  /** A trick on the spot (roll over, dance), then back to sitting. */
+  private trick(anim: 'roll' | 'dance', ms: number): void {
+    const p = this.position()
+    const floor = this.d.world.floorY(this.d.world.screenAt(p))
+    this.enter(anim)
+    this.set(anim, { kind: 'still', x: p.x, y: floor })
+    this.after(ms, () => this.idle())
+  }
+
+  /** "Go away": walks off to the far side of the screen from JM and sits there a while. */
+  private goAway(): void {
+    const p = this.position()
+    const s = this.d.world.screenAt(p)
+    const [min, max] = this.d.world.walkRange(s, this.halfWidth(s))
+    const target = this.cursorInfo.p.x >= p.x ? min : max
+    this.say('mrrh.')
+    this.walkTo(target, Math.abs(target - p.x) > 500, s, (at) =>
+      this.idle(this.rand(15_000, 25_000), at)
+    )
+  }
+
+  /** Called by name: turns to JM and answers. */
+  private lookUp(): void {
+    const p = this.position()
+    const facing: 1 | -1 = this.cursorInfo.p.x >= p.x ? 1 : -1
+    this.enter('idle')
+    this.set('watch', { kind: 'still', x: p.x, y: p.y }, facing)
+    this.say('mrrp?')
+    this.after(this.rand(4000, 7000), () => this.decide())
+  }
+
+  /** Not in the mood: back turned, a little "hmph". */
+  private refuse(): void {
+    const p = this.position()
+    const away: 1 | -1 = this.cursorInfo.p.x >= p.x ? -1 : 1
+    this.enter('sulk')
+    this.set('sulk', { kind: 'still', x: p.x, y: p.y }, away)
+    this.say(['hmph.', '...', 'mrrh.'][Math.floor(this.d.random() * 3) % 3])
+    this.after(this.rand(3000, 5000), () => this.idle())
   }
 
   // ---------- bed (while the AI mind is out) ----------

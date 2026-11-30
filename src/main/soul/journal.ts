@@ -23,6 +23,7 @@ interface Day {
   tosses: number
   catches: number
   laserGames: number
+  talks: number
   activeMin: number
   lateMin: number
   /** Minutes per app. */
@@ -64,6 +65,7 @@ function emptyDay(): Day {
     tosses: 0,
     catches: 0,
     laserGames: 0,
+    talks: 0,
     activeMin: 0,
     lateMin: 0,
     apps: {},
@@ -106,6 +108,8 @@ export class Journal {
     else if (e === 'tossed') d.tosses++
     else if (e === 'caught') d.catches++
     else if (e === 'laser') d.laserGames++
+    else if (e === 'talked')
+      d.talks = (d.talks ?? 0) + 1 // days saved before talks existed
     else return
     this.dirty = true
   }
@@ -168,6 +172,7 @@ export class Journal {
       tosses: sum((d) => d.tosses),
       catches: sum((d) => d.catches),
       laserGames: sum((d) => d.laserGames),
+      talks: sum((d) => d.talks ?? 0),
       activeHours: round1(sum((d) => d.activeMin) / 60),
       lateNightHours: round1(sum((d) => d.lateMin) / 60),
       topApps: Object.entries(apps)

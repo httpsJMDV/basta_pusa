@@ -25,16 +25,22 @@ export interface Models {
   think: string
   talk: string
   spare: string
+  /** Speech to text. */
+  hear: string
 }
 
 /** The free models on Groq as of Nov 2026 (the Llama chat models were retired). */
 export const DEFAULT_MODELS: Models = {
   think: 'openai/gpt-oss-20b',
   talk: 'openai/gpt-oss-120b',
-  spare: 'qwen/qwen3.8-27b'
+  spare: 'qwen/qwen3.8-27b',
+  hear: 'whisper-large-v3-turbo'
 }
 
-export type Purpose = 'think' | 'talk'
+/** Used for hearing when the fast Whisper model is out. */
+const HEAR_SPARE = 'whisper-large-v3'
+
+export type Purpose = 'think' | 'talk' | 'hear'
 
 interface Pool {
   keyIndex: number
@@ -130,14 +136,26 @@ export class Groq {
   /** Key 1 then key 2 on the preferred model, then the other models the same way. */
   pools(purpose: Purpose): Pool[] {
     const order =
-      purpose === 'think'
-        ? [this.models.think, this.models.spare, this.models.talk]
-        : [this.models.talk, this.models.spare, this.models.think]
+      purpose === 'hear'
+        ? [this.models.hear, HEAR_SPARE]
+        : purpose === 'think'
+          ? [this.models.think, this.models.spare, this.models.talk]
+          : [this.models.talk, this.models.spare, this.models.think]
     const models = [...new Set(order.filter(Boolean))]
     return models.flatMap((model) => this.keys.map((_, keyIndex) => ({ keyIndex, model })))
   }
 
   async chat(purpose: Purpose, req: ChatRequest): Promise<string> {
+    return this.withPools(purpose, (pool) => this.send(pool, req))
+  }
+
+  /** Speech to text with Whisper. The prompt helps it spell names ("Mochi, roll over"). */
+  async transcribe(audio: Uint8Array, mime: string, prompt = ''): Promise<string> {
+    return this.withPools('hear', (pool) => this.sendAudio(pool, audio, mime, prompt))
+  }
+
+  /** Runs a request on the first free pool, moving down the list on limits and errors. */
+  private async withPools<T>(purpose: Purpose, run: (pool: Pool) => Promise<T>): Promise<T> {
     if (!this.hasKeys) throw new GroqError('No Groq key yet', 401)
     let lastError: unknown = null
     let tried = 0
@@ -146,7 +164,7 @@ export class Groq {
       if (this.freeAt(pool) > this.now()) continue
       tried++
       try {
-        return await this.send(pool, req)
+        return await run(pool)
       } catch (err) {
         lastError = err
         if (!(err instanceof GroqError)) {
@@ -221,7 +239,7 @@ export class Groq {
   // ---------- inside ----------
 
   private allPools(): Pool[] {
-    return [...this.pools('think'), ...this.pools('talk')].filter(
+    return [...this.pools('think'), ...this.pools('talk'), ...this.pools('hear')].filter(
       (p, i, all) => all.findIndex((o) => poolId(o) === poolId(p)) === i
     )
   }
@@ -276,6 +294,45 @@ export class Groq {
     q.seenAt = now
   }
 
+  private async sendAudio(
+    pool: Pool,
+    audio: Uint8Array,
+    mime: string,
+    prompt: string
+  ): Promise<string> {
+    const form = new FormData()
+    const ext = mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : 'webm'
+    form.append('file', new Blob([new Uint8Array(audio)], { type: mime }), `speech.${ext}`)
+    form.append('model', pool.model)
+    form.append('response_format', 'json')
+    form.append('temperature', '0')
+    if (prompt) form.append('prompt', prompt.slice(0, 200))
+    const res = await this.fetchFn(GROQ_URL.replace('chat/completions', 'audio/transcriptions'), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.keys[pool.keyIndex]}` },
+      body: form,
+      signal: AbortSignal.timeout(20_000)
+    })
+    this.observe(pool, res.headers)
+    if (!res.ok) throw await this.errorFrom(res, pool)
+    const data = (await res.json()) as { text?: string }
+    return typeof data.text === 'string' ? data.text.trim() : ''
+  }
+
+  private async errorFrom(res: Response, pool: Pool): Promise<GroqError> {
+    const wait =
+      parseDuration(res.headers.get('retry-after')) ??
+      parseDuration(res.headers.get('x-ratelimit-reset-requests'))
+    let detail = ''
+    try {
+      const j = (await res.json()) as { error?: { message?: string } }
+      detail = j.error?.message ?? ''
+    } catch {
+      // not JSON
+    }
+    return new GroqError(`Groq ${res.status} on ${pool.model}: ${detail}`.trim(), res.status, wait)
+  }
+
   private async send(pool: Pool, req: ChatRequest): Promise<string> {
     const body: Record<string, unknown> = {
       model: pool.model,
@@ -296,19 +353,7 @@ export class Groq {
       signal: AbortSignal.timeout(20_000)
     })
     this.observe(pool, res.headers)
-    if (!res.ok) {
-      const wait =
-        parseDuration(res.headers.get('retry-after')) ??
-        parseDuration(res.headers.get('x-ratelimit-reset-requests'))
-      let detail = ''
-      try {
-        const j = (await res.json()) as { error?: { message?: string } }
-        detail = j.error?.message ?? ''
-      } catch {
-        // not JSON
-      }
-      throw new GroqError(`Groq ${res.status} on ${pool.model}: ${detail}`.trim(), res.status, wait)
-    }
+    if (!res.ok) throw await this.errorFrom(res, pool)
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] }
     const content = data.choices?.[0]?.message?.content
     if (typeof content !== 'string' || !content.trim())

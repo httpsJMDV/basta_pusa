@@ -270,6 +270,52 @@ function pounce() {
   return outline(f)
 }
 
+// Belly up with paws in the air: the roll-over trick.
+const BELLY = [
+  '.wwwwwwwwwwwwww.',
+  'wwwwwwwwwwwwwwww',
+  'oooooooooooooooo',
+  'oodoodoodoodoooo',
+  'oooooooooooooooo',
+  '.oooooooooooooo.'
+]
+const PAW_UP = (lift) => ['ww', ...Array(2 + lift).fill('oo')]
+const FLOOR_TAIL_A = ['oooooo', 'dd....']
+const FLOOR_TAIL_B = ['..oooo', 'oodd..']
+
+function roll(i) {
+  const f = blank()
+  const legs = i
+    ? [
+        [9, 1],
+        [11, 0],
+        [14, 1],
+        [18, 0]
+      ]
+    : [
+        [8, 0],
+        [11, 1],
+        [15, 0],
+        [18, 1]
+      ]
+  stamp(f, i ? FLOOR_TAIL_B : FLOOR_TAIL_A, 1, 19)
+  stamp(f, BELLY, 6, 16)
+  for (const [x, lift] of legs) stamp(f, PAW_UP(lift), x, 13 - lift)
+  stamp(f, HEAD_HAPPY, 20, 14)
+  return outline(f)
+}
+
+/** Standing on its hind legs, waving one paw then the other. */
+function dance(i) {
+  const f = blank()
+  stamp(f, DANGLE_BODY, 12, 13)
+  stamp(f, DANGLE_TAIL, i ? 17 : 15, 19)
+  stamp(f, i ? ARM : ARM_UP, 9, i ? 13 : 8)
+  stamp(f, i ? ARM_UP : ARM, 21, i ? 8 : 13)
+  stamp(f, HEAD_HAPPY, 11 + (i ? 1 : 0), 4)
+  return outline(f)
+}
+
 /** Waking up: a long play-bow stretch, front paws flat out, rear up, tail high. */
 function stretch(i) {
   const f = blank()
@@ -378,7 +424,9 @@ const SHEET = [
   [stand({ head: HEAD_BLINK, headAt: [20, 12] }), stand({ head: HEAD_BLINK, headAt: [20, 13] })],
   [sulk(0), sulk(1)],
   [sit({ head: HEAD_YAWN_A }), sit({ head: HEAD_YAWN_B })],
-  [stretch(0), stretch(1)]
+  [stretch(0), stretch(1)],
+  [roll(0), roll(1)],
+  [dance(0), dance(1)]
 ]
 
 // ---------- PNG ----------

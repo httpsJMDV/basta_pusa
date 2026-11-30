@@ -117,6 +117,18 @@
       "fps": 1.2,
       "loop": false,
       "head": [9, -12]
+    },
+    "roll": {
+      "row": 11,
+      "frames": 2,
+      "fps": 4,
+      "head": [9, -10]
+    },
+    "dance": {
+      "row": 12,
+      "frames": 2,
+      "fps": 3,
+      "head": [0, -20]
     }
   }
 }

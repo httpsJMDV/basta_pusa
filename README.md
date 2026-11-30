@@ -84,9 +84,28 @@ The cursor is JM. The cat reacts to it instantly, with no AI involved:
 - **Wake-up**: when a thought gets through again the cat does a play-bow stretch and the bed goes.
 - The tray shows the mind: awake (with thoughts left), drowsy, asleep until a time, or offline. The
   diary notes the nights it ran out. Dev tray: **Pretend quota ran out, 2 min**; dev switch
-   does the same 8 s after start.
+  `PUSA_OPEN=empty` does the same 8 s after start.
 - **Look**: the setup and diary windows now use the same design as JM's portfolio: paper with a
   gold hatch, Anton and Archivo, slanted gold panels and tags, square buttons with hard shadows.
+
+## What works (Phase 5: voice)
+
+- **Talk out loud**: press **Ctrl+Alt+M** anywhere. A slim talk bar opens above the cat and
+  listens. It stops by itself when you pause (press the hotkey again to stop early, Esc to
+  cancel). Groq Whisper (`whisper-large-v3-turbo`, spare `whisper-large-v3`) turns it into text.
+  Only the talk bar may use the mic.
+- **Type instead**: tray → **Talk to (name)…** opens the same bar with a text box.
+- **Commands** (short lines, with or without the cat's name): sit, come here, sleep, roll over,
+  dance, go away, eat / food, treat, play, stop, good cat. Whether it obeys depends on mood,
+  hunger and how much it likes you. Saying only its name makes it look up and answer.
+- **Free talk**: anything else goes to the soul (`openai/gpt-oss-120b`), which answers in cat
+  sounds and may act on it. Asleep or offline, it mumbles instead of spending quota.
+- **New tricks**: roll over and dance (tray → Tricks too), go away walks it off-screen for a bit.
+- **Sounds**: meows, trills, purrs and hisses are made in the browser (no sound files), shaped by
+  what the bubble says. Tray → **Sounds** turns them off.
+- Talks are counted in the diary and the soul remembers what you said.
+- Dev switches: `PUSA_OPEN=talk` opens the bar 9 s after start; `PUSA_USER_DATA=<folder>` runs a
+  preview with its own data; `PUSA_QUIT_AFTER=<ms>` makes a preview quit by itself.
 
 ## Folders
 
@@ -95,9 +114,11 @@ src/main/          Electron main: overlays, tray, cursor watcher, save file, set
 src/main/body/     the cat's body: moves, reflexes, stats, plan steps (no Electron, fully tested)
 src/main/soul/     the mind: Groq client with failover, prompts, plan parsing, cat-speak, diary
 src/main/pc/       which app is in front (program name only, via koffi)
+src/main/voice/    talking: command parser, obedience, one talk turn, the talk bar window
 src/preload/       the small API the overlay page gets (window.pusa)
 src/renderer/      the overlay page: Pixi draws the cat, effects (zzz, hearts, bubbles, bowl,
-                   laser), hit testing and stroke detection; setup/ is the Meet your pet window
+                   laser), hit testing and stroke detection, synthesized meows; setup/ is the
+                   Meet your pet window, diary/ the diary, talk/ the talk bar and mic recorder
                    (React + Tailwind)
 src/shared/        types and motion maths used by both sides
 pets/cat/          config.json + sprites.png (one folder per pet)

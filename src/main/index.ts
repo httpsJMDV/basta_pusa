@@ -2,9 +2,11 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   powerMonitor,
   screen,
+  session,
   shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent
@@ -33,6 +35,12 @@ import { cardMessages, journalMessages } from './soul/prompt'
 import { Soul } from './soul/soul'
 import { CHATTY } from './soul/speech'
 import { buildMenu, createTray, updateTooltip, type TrayActions } from './tray'
+import { Talk } from './voice/talk'
+import { TalkBar } from './voice/talkBar'
+
+/** Talk to the cat from anywhere. "M" for meow; free in VS Code and browsers. */
+const HOTKEY = 'Control+Alt+M'
+const HOTKEY_LABEL = 'Ctrl+Alt+M'
 
 // Developer only: PUSA_USER_DATA runs a separate cat from a throwaway folder (tests, screenshots).
 if (is.dev && process.env.PUSA_USER_DATA) app.setPath('userData', process.env.PUSA_USER_DATA)
@@ -54,7 +62,7 @@ function readScreens(): Screen[] {
   }))
 }
 
-type Page = 'index' | 'setup' | 'diary'
+type Page = 'index' | 'setup' | 'diary' | 'talk'
 
 /** Loads a page of the renderer: the dev server while developing, the built file otherwise. */
 function loadPage(win: BrowserWindow, page: Page, hash = ''): void {
@@ -100,7 +108,8 @@ function start(): void {
   const models: Models = {
     think: env.MODEL_THINK || DEFAULT_MODELS.think,
     talk: env.MODEL_TALK || DEFAULT_MODELS.talk,
-    spare: env.MODEL_SPARE || DEFAULT_MODELS.spare
+    spare: env.MODEL_SPARE || DEFAULT_MODELS.spare,
+    hear: env.MODEL_HEAR || DEFAULT_MODELS.hear
   }
   const groqKeys = (): string[] =>
     [
@@ -400,6 +409,97 @@ function start(): void {
     }
   })
 
+  // ---------- talking to it (voice or typing) ----------
+
+  const talkBar = new TalkBar(preload, (win) => loadPage(win, 'talk'))
+  // The microphone (and nothing else) is allowed, and only for the talk bar.
+  const micOnlyForTalkBar = (wc: Electron.WebContents | null, permission: string): boolean =>
+    permission === 'media' && wc !== null && wc.id === talkBar.webContentsId
+  session.defaultSession.setPermissionRequestHandler((wc, permission, allow) =>
+    allow(micOnlyForTalkBar(wc, permission))
+  )
+  session.defaultSession.setPermissionCheckHandler((wc, permission) =>
+    micOnlyForTalkBar(wc, permission)
+  )
+
+  const talk = new Talk({
+    petName: () => profile().name,
+    // The names help Whisper spell them.
+    transcribe: (audio, mime) =>
+      groq.transcribe(audio, mime, `${profile().name}, ${profile().callsMe}`),
+    feelings: () => ({
+      stats: cat.getStats(),
+      mood: cat.mood(),
+      asleep: cat.currentMode === 'sleep'
+    }),
+    mindAwake: () => ['awake', 'drowsy'].includes(soul.mindState.state),
+    command: (c) => cat.command(c),
+    laserOn: () => cat.current.laser,
+    saying: () => cat.current.say?.text ?? '',
+    say: (t) => cat.say(t),
+    takePlan: (p) => cat.takePlan(p),
+    chat: (said) => soul.chat(said),
+    heard: (said) => {
+      soul.heard(said)
+      journal.record('talked', Date.now())
+    },
+    random: Math.random,
+    show: (s) => talkBar.state(s)
+  })
+
+  /** Opens the talk bar just above the cat's head. */
+  const openTalk = (mode: 'listen' | 'type'): void => {
+    if (!settings.profile || !started || cat.current.hidden) return
+    const p = cat.position()
+    const head = p.y - pet.config.frameHeight * pet.config.scale
+    talkBar.open({ mode, name: profile().name, hotkey: HOTKEY_LABEL }, { x: p.x, y: head })
+  }
+  const onHotkey = (): void => {
+    if (talkBar.isListening) talkBar.stopListening()
+    else openTalk('listen')
+  }
+  if (!globalShortcut.register(HOTKEY, onHotkey))
+    console.log(`[talk] ${HOTKEY_LABEL} is taken by another app; use the menu to talk`)
+
+  const fromTalk = (e: IpcMainEvent): boolean => e.sender.id === talkBar.webContentsId
+  ipcMain.on('talk:text', (e, text: unknown) => {
+    if (fromTalk(e) && typeof text === 'string') void talk.fromText(text)
+  })
+  ipcMain.on('talk:audio', (e, audio: unknown, mime: unknown) => {
+    if (!fromTalk(e)) return
+    talkBar.doneListening()
+    const ok =
+      audio instanceof Uint8Array &&
+      audio.length > 0 &&
+      audio.length < 5_000_000 &&
+      typeof mime === 'string' &&
+      /^audio\/(webm|ogg|wav)/.test(mime)
+    if (ok) void talk.fromAudio(audio, mime)
+    else talkBar.state({ phase: 'error', message: 'That recording could not be used.' })
+  })
+  ipcMain.on('talk:nothing', (e, reason: unknown) => {
+    if (!fromTalk(e)) return
+    talkBar.doneListening()
+    if (reason === 'cancel') talkBar.hide()
+    else if (reason === 'mic-error')
+      talkBar.state({
+        phase: 'error',
+        message: 'No microphone. Check Windows Settings > Privacy > Microphone, or type instead.'
+      })
+    else
+      talkBar.state({ phase: 'error', message: "Didn't hear anything. Try again a little closer." })
+  })
+  ipcMain.on('talk:close', (e) => {
+    if (fromTalk(e)) talkBar.hide()
+  })
+
+  // Preferences the overlays need (sounds on or off).
+  ipcMain.handle('prefs:get', () => settings.prefs)
+  const setSounds = (on: boolean): void => {
+    settings.setPrefs({ sounds: on })
+    overlays.broadcast('prefs', settings.prefs)
+  }
+
   // ---------- tray and the overlays' requests ----------
 
   const actions: TrayActions = {
@@ -418,6 +518,10 @@ function start(): void {
     },
     openSetup: () => setup.open(settings.profile ? 'Pet settings' : 'Meet your pet'),
     openDiary: () => diary.open(`${profile().name}'s diary`),
+    talk: () => openTalk('type'),
+    hotkey: HOTKEY_LABEL,
+    sounds: () => settings.prefs.sounds,
+    setSounds,
     hasProfile: () => settings.profile !== null,
     mind: () => ({ ...soul.mindState, requestsLeft: groq.status('think').requestsLeft }),
     thinkNow: is.dev ? () => void soul.thinkNow() : undefined,
@@ -501,6 +605,10 @@ function start(): void {
     const open = (process.env.PUSA_OPEN ?? '').split(',')
     if (open.includes('setup') && settings.profile) actions.openSetup()
     if (open.includes('diary')) actions.openDiary()
+    if (open.includes('talk')) setTimeout(() => openTalk('type'), 9000)
+    // A preview quits by itself after this many ms, so closing it never touches JM's own cat.
+    const quitAfter = Number(process.env.PUSA_QUIT_AFTER)
+    if (quitAfter > 0) setTimeout(() => app.quit(), quitAfter)
     if (open.includes('empty') && settings.profile)
       setTimeout(() => actions.simulateEmpty?.(), 8000)
   }
@@ -512,6 +620,8 @@ function start(): void {
     cursor.stop()
     save()
     journal.flush(true)
+    globalShortcut.unregisterAll()
+    talkBar.destroy()
     overlays.closeAll()
   })
 }

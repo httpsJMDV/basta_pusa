@@ -1,5 +1,15 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { CatState, DiaryApi, Point, PusaApi, SetupApi } from '../shared/types'
+import type {
+  CatState,
+  DiaryApi,
+  Point,
+  Prefs,
+  PusaApi,
+  SetupApi,
+  TalkApi,
+  TalkOpen,
+  TalkState
+} from '../shared/types'
 
 function listen<T>(channel: string, cb: (payload: T) => void): () => void {
   const handler = (_: IpcRendererEvent, payload: T): void => cb(payload)
@@ -18,11 +28,13 @@ const api: PusaApi = {
   release: () => ipcRenderer.send('cat:release'),
   click: () => ipcRenderer.send('cat:click'),
   stroke: (distance) => ipcRenderer.send('cat:stroke', distance),
-  showMenu: () => ipcRenderer.send('menu:show')
+  showMenu: () => ipcRenderer.send('menu:show'),
+  prefs: () => ipcRenderer.invoke('prefs:get'),
+  onPrefs: (cb) => listen<Prefs>('prefs', cb)
 }
 
-// The setup and diary windows' calls. The main process answers each only from its own window,
-// and never sends a saved key back: the setup page only learns whether one is saved.
+// The setup, diary and talk windows' calls. The main process answers each only from its own
+// window, and never sends a saved key back: the setup page only learns whether one is saved.
 const setup: SetupApi = {
   load: () => ipcRenderer.invoke('setup:load'),
   meet: (profile, keys) => ipcRenderer.invoke('setup:meet', profile, keys),
@@ -37,6 +49,17 @@ const diary: DiaryApi = {
   onChange: (cb) => listen<void>('diary:changed', cb)
 }
 
+const talk: TalkApi = {
+  onOpen: (cb) => listen<TalkOpen>('talk:open', cb),
+  onState: (cb) => listen<TalkState>('talk:state', cb),
+  onStop: (cb) => listen<void>('talk:stop', cb),
+  sendText: (text) => ipcRenderer.send('talk:text', text),
+  sendAudio: (audio, mime) => ipcRenderer.send('talk:audio', audio, mime),
+  nothing: (reason) => ipcRenderer.send('talk:nothing', reason),
+  close: () => ipcRenderer.send('talk:close')
+}
+
 contextBridge.exposeInMainWorld('pusa', api)
 contextBridge.exposeInMainWorld('pusaSetup', setup)
 contextBridge.exposeInMainWorld('pusaDiary', diary)
+contextBridge.exposeInMainWorld('pusaTalk', talk)

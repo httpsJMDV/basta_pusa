@@ -2,7 +2,7 @@ import type { MindState, Mood, PetProfile, SoulCard, Stats } from '../../shared/
 import type { CatEvent } from '../body/cat'
 import { AllPoolsBusy, GroqOffline, type ChatMessage, type Purpose, type QuotaStatus } from './groq'
 import { extractJson, parsePlan, type SoulPlan } from './plan'
-import { diaryMessages, thinkMessages, type Situation } from './prompt'
+import { chatMessages, diaryMessages, thinkMessages, type Situation } from './prompt'
 
 /** What the soul remembers between runs (saved to AppData). */
 export interface SoulMemory {
@@ -21,7 +21,7 @@ export const EMPTY_MEMORY: SoulMemory = {
   lastMood: null
 }
 
-export type SoulEvent = CatEvent | 'jm_back' | 'ignored'
+export type SoulEvent = CatEvent | 'jm_back' | 'ignored' | 'talked'
 
 /** Readings from the body and the PC at thinking time. */
 export interface Reading {
@@ -207,19 +207,8 @@ export class Soul {
         return null
       }
       this.lastThinkAt = now
-      const r = this.d.read()
       const m = this.memory
-      const situation: Situation = {
-        now: new Date(now),
-        idleMin: r.idleMin,
-        app: r.app,
-        stats: r.stats,
-        doing: r.doing,
-        minSincePet: m.lastPetAt === null ? null : (now - m.lastPetAt) / 60_000,
-        hoursSinceFed: m.lastFedAt === null ? null : (now - m.lastFedAt) / 3_600_000,
-        events: this.events
-      }
-      const messages = thinkMessages(this.d.profile(), this.d.card(), situation, m.diary)
+      const messages = thinkMessages(this.d.profile(), this.d.card(), this.situation(now), m.diary)
       const reply = await this.d.ask('think', messages, 500)
       this.events = []
       // It got through: awake, or drowsy (and slower) when the quota is running low.
@@ -255,6 +244,64 @@ export class Soul {
       this.thinking = false
       const jitter = exact ? 1 : 1 + (this.d.random() - 0.5) * 0.3 // ±15%, never clockwork
       this.schedule(next * jitter)
+    }
+  }
+
+  /** JM said something short (a command): it goes in the next report and counts as attention. */
+  heard(said: string): void {
+    const words = said.replace(/\s+/g, ' ').trim().slice(0, 80)
+    if (!words) return
+    this.lastAttentionAt = this.d.now()
+    this.addEvent(`${this.d.profile().callsMe} said to me: "${words}"`)
+  }
+
+  /**
+   * JM said something to the cat (voice or typing). The bigger model answers in character; the
+   * caller hands the plan to the body. Null while the mind sleeps or when nothing came back.
+   */
+  async chat(said: string): Promise<SoulPlan | null> {
+    if (this.mind === 'asleep' || this.mind === 'offline') return null
+    const now = this.d.now()
+    const words = said.replace(/\s+/g, ' ').trim().slice(0, 400)
+    if (!words) return null
+    this.lastAttentionAt = now
+    try {
+      const m = this.memory
+      const messages = chatMessages(
+        this.d.profile(),
+        this.d.card(),
+        this.situation(now),
+        m.diary,
+        words
+      )
+      const reply = await this.d.ask('talk', messages, 600)
+      const plan = parsePlan(reply, this.d.random)
+      if (!plan) return null
+      m.lastThought = plan.thought
+      m.lastMood = plan.mood
+      if (plan.diaryAdd) this.addDiary(plan.diaryAdd)
+      this.d.saveMemory(m)
+      this.d.log?.(`[soul] heard "${words}" | says "${plan.say}" | means "${plan.thought}"`)
+      return plan
+    } catch (err) {
+      this.d.log?.(`[soul] could not answer: ${err instanceof Error ? err.message : err}`)
+      return null
+    }
+  }
+
+  /** What the cat knows right now: the body and the PC, plus its own memory. */
+  private situation(now: number): Situation {
+    const r = this.d.read()
+    const m = this.memory
+    return {
+      now: new Date(now),
+      idleMin: r.idleMin,
+      app: r.app,
+      stats: r.stats,
+      doing: r.doing,
+      minSincePet: m.lastPetAt === null ? null : (now - m.lastPetAt) / 60_000,
+      hoursSinceFed: m.lastFedAt === null ? null : (now - m.lastFedAt) / 3_600_000,
+      events: this.events
     }
   }
 
@@ -350,6 +397,8 @@ export class Soul {
         return `${n} came back after ${min} min away`
       case 'ignored':
         return `${n} has not paid me attention for ${min} min`
+      case 'talked':
+        return `${n} talked to me`
     }
   }
 }

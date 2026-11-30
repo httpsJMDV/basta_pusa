@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { extend, useApplication, useTick } from '@pixi/react'
 import { Container, Sprite, type Ticker } from 'pixi.js'
+import { playSay } from './meowPlayer'
 import type { AnimName, CatState, Point, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
 import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
@@ -65,7 +66,10 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     grabbed: false,
     swing: { angle: 0, speed: 0, lastX: 0, vx: 0 },
     stroke: { last: null as Point | null, total: 0, sentAt: 0 },
-    fx: null as Effects | null
+    fx: null as Effects | null,
+    sounds: true,
+    /** The last speech bubble that was played out loud, so each one plays once. */
+    heardSay: ''
   })
 
   const scale = pixelScale(pet.config.scale, window.devicePixelRatio)
@@ -126,9 +130,12 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     const offCursor = window.pusa.onCursor((p) => {
       live.current.cursor = p
     })
+    void window.pusa.prefs().then((p) => (live.current.sounds = p.sounds))
+    const offPrefs = window.pusa.onPrefs((p) => (live.current.sounds = p.sounds))
     return () => {
       offState()
       offCursor()
+      offPrefs()
     }
   }, [])
 
@@ -319,6 +326,14 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       fx.hearts.update(t)
       // Speech (cat sounds) wins over the "feed me" bubble when both want the same spot.
       const words = sprite.visible && st.say && now < st.say.until ? st.say.text : null
+      // Out loud too, once per bubble, from the monitor the cat is on.
+      if (words && st.say) {
+        const key = `${st.say.text}|${st.say.until}`
+        if (key !== L.heardSay) {
+          L.heardSay = key
+          if (L.sounds) playSay(words)
+        }
+      }
       fx.speech.update(words, headX, headY - 3 * scale, t)
       const asking =
         !words && sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'

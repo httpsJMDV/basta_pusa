@@ -10,6 +10,11 @@ export interface TrayActions {
   setHidden: (hidden: boolean) => void
   openSetup: () => void
   openDiary: () => void
+  /** Opens the talk bar for typing (the hotkey opens it for speaking). */
+  talk: () => void
+  hotkey: string
+  sounds: () => boolean
+  setSounds: (on: boolean) => void
   hasProfile: () => boolean
   /** Developer only: ask the soul for a plan right now. */
   thinkNow?: () => void
@@ -62,6 +67,8 @@ export function buildMenu(a: TrayActions): Menu {
     { label: statusLine(stats), enabled: false },
     { label: mindLine(a.mind()), enabled: false },
     { type: 'separator' },
+    { label: `Talk to ${a.petName()}…`, accelerator: a.hotkey, click: a.talk },
+    { type: 'separator' },
     { label: 'Come here', click: () => a.command('come') },
     { label: 'Feed', click: () => a.command('feed') },
     { label: 'Give a treat', click: () => a.command('treat') },
@@ -70,10 +77,24 @@ export function buildMenu(a: TrayActions): Menu {
     { label: 'Sit', click: () => a.command('sit') },
     { label: 'Walk around', click: () => a.command('walk') },
     { label: 'Sleep', click: () => a.command('sleep') },
+    {
+      label: 'Tricks',
+      submenu: [
+        { label: 'Roll over', click: () => a.command('roll') },
+        { label: 'Dance', click: () => a.command('dance') },
+        { label: 'Go away', click: () => a.command('away') }
+      ]
+    },
     { type: 'separator' },
     hidden
       ? { label: 'Show', click: () => a.setHidden(false) }
       : { label: 'Hide', click: () => a.setHidden(true) },
+    {
+      label: 'Sounds',
+      type: 'checkbox',
+      checked: a.sounds(),
+      click: () => a.setSounds(!a.sounds())
+    },
     { label: `Read ${a.petName()}'s diary`, click: a.openDiary, enabled: a.hasProfile() },
     { label: a.hasProfile() ? 'Pet settings…' : 'Meet your pet…', click: a.openSetup }
   ]
