@@ -1,0 +1,241 @@
+import { Container, Graphics } from 'pixi.js'
+import type { Bowl, Point } from '../../shared/types'
+
+// Little pixel-art extras drawn around the cat, in the same chunky pixels as the cat itself.
+
+const INK = 0x2b2236
+const CREAM = 0xfbf0e1
+
+const Z = ['zzzz', '..z.', '.z..', 'zzzz']
+const HEART = ['.hh.hh.', 'hhhhhhh', 'hhhhhhh', '.hhhhh.', '..hhh..', '...h...']
+const BUBBLE = [
+  '..kkkkkkkkkkk..',
+  '.kwwwwwwwwwwwk.',
+  'kwwwwwwwwwwwwwk',
+  'kwwwwwwwwwwwwwk',
+  'kwwwwwwwwwwwwwk',
+  'kwwwwwwwwwwwwwk',
+  'kwwwwwwwwwwwwwk',
+  '.kwwwwwwwwwwwk.',
+  '..kkkkkwkkkkk..',
+  '......kwk......',
+  '.......k.......'
+]
+const FISH = ['..ffff..f', '.ffffffff', 'fkffffff.', '.ffffffff', '..ffff..f']
+const BOWL_FULL = ['...cccccc...', '.kcccccccck.', 'kbllbbbbbbbk', '.kbbbbbbbbk.', '..kkkkkkkk..']
+const BOWL_EMPTY = ['............', '.kddddddddk.', 'kbllbbbbbbbk', '.kbbbbbbbbk.', '..kkkkkkkk..']
+const COLORS: Record<string, number> = {
+  k: INK,
+  w: CREAM,
+  z: INK,
+  h: 0xff5d7a,
+  f: 0x6fa8dc,
+  c: 0x9b5f3a,
+  d: 0x3d4f7a,
+  b: 0x5b8bd0,
+  l: 0x9cc0ee
+}
+
+/**
+ * A letter grid as pixels `px` wide. With `rim`, a light edge goes round it so it reads on
+ * dark wallpapers too. The pivot is the bottom centre.
+ */
+export function drawPixels(grid: string[], px: number, rim = false): Graphics {
+  const g = new Graphics()
+  const on = (x: number, y: number): boolean => (grid[y]?.[x] ?? '.') !== '.'
+  const h = grid.length
+  const w = grid[0].length
+  if (rim) {
+    for (let y = -1; y <= h; y++)
+      for (let x = -1; x <= w; x++) {
+        if (on(x, y)) continue
+        let near = false
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dx = -1; dx <= 1; dx++) near ||= on(x + dx, y + dy)
+        if (near) g.rect(x * px, y * px, px, px).fill({ color: CREAM, alpha: 0.85 })
+      }
+  }
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const ch = grid[y][x]
+      if (ch !== '.') g.rect(x * px, y * px, px, px).fill(COLORS[ch] ?? INK)
+    }
+  g.pivot.set((w * px) / 2, h * px)
+  return g
+}
+
+function overlay(base: string[], top: string[], ox: number, oy: number): string[] {
+  return base.map((row, y) =>
+    [...row]
+      .map((ch, x) => ((top[y - oy]?.[x - ox] ?? '.') !== '.' ? top[y - oy][x - ox] : ch))
+      .join('')
+  )
+}
+
+interface Particle {
+  g: Graphics
+  born: number
+  x: number
+  y: number
+  sway: number
+}
+
+interface ParticleStyle {
+  grid: string[]
+  everyMs: number
+  lifeMs: number
+  rise: number
+  drift: number
+  /** Art pixel size relative to the cat's. */
+  size: number
+}
+
+/** Small things that float up and fade: z's while asleep, hearts while purring. */
+export class Particles {
+  private parts: Particle[] = []
+  private nextAt = 0
+
+  constructor(
+    private readonly layer: Container,
+    private readonly style: ParticleStyle
+  ) {}
+
+  /** Call every frame while it should be emitting; it spaces them out itself. */
+  emitFrom(x: number, y: number, scale: number, t: number): void {
+    if (t < this.nextAt) return
+    this.nextAt = t + this.style.everyMs * (0.8 + Math.random() * 0.4)
+    const g = drawPixels(this.style.grid, Math.max(2, Math.round(scale * this.style.size)), true)
+    const jitter = (Math.random() - 0.5) * scale * 4
+    g.position.set(x + jitter, y)
+    this.layer.addChild(g)
+    this.parts.push({ g, born: t, x: x + jitter, y, sway: Math.random() * Math.PI * 2 })
+  }
+
+  update(t: number): void {
+    this.parts = this.parts.filter((p) => {
+      const age = (t - p.born) / this.style.lifeMs
+      if (age >= 1) {
+        p.g.destroy()
+        return false
+      }
+      const s = this.style
+      p.g.position.set(p.x + Math.sin(p.sway + age * 5) * 5 + age * s.drift, p.y - age * s.rise)
+      p.g.scale.set(0.7 + age * 0.5)
+      p.g.alpha = age < 0.6 ? 1 : 1 - (age - 0.6) / 0.4
+      return true
+    })
+  }
+
+  get active(): boolean {
+    return this.parts.length > 0
+  }
+
+  clear(): void {
+    for (const p of this.parts) p.g.destroy()
+    this.parts = []
+    this.nextAt = 0
+  }
+}
+
+export const zzzStyle: ParticleStyle = {
+  grid: Z,
+  everyMs: 1300,
+  lifeMs: 2600,
+  rise: 46,
+  drift: 14,
+  size: 0.8
+}
+
+export const heartStyle: ParticleStyle = {
+  grid: HEART,
+  everyMs: 450,
+  lifeMs: 1400,
+  rise: 54,
+  drift: 0,
+  size: 0.6
+}
+
+/** A speech bubble with a fish: "feed me". Pops up for a few seconds now and then. */
+export class FoodBubble {
+  private g: Graphics | null = null
+  private px = 0
+
+  constructor(private readonly layer: Container) {}
+
+  update(show: boolean, x: number, y: number, scale: number, t: number): void {
+    const cycle = t % 9000
+    const visible = show && cycle < 3500
+    const px = Math.max(2, Math.round(scale * 0.8))
+    if (visible && (!this.g || this.px !== px)) {
+      this.g?.destroy()
+      this.g = drawPixels(overlay(BUBBLE, FISH, 3, 2), px)
+      this.px = px
+      this.layer.addChild(this.g)
+    }
+    if (!this.g) return
+    this.g.visible = visible
+    if (!visible) return
+    const pop = Math.min(1, cycle / 180) // grows in quickly
+    this.g.scale.set(pop)
+    this.g.position.set(x, y + Math.sin(t / 300) * 2)
+  }
+
+  get active(): boolean {
+    return this.g?.visible ?? false
+  }
+
+  destroy(): void {
+    this.g?.destroy()
+    this.g = null
+  }
+}
+
+/** The food bowl on the floor. */
+export class BowlView {
+  private g: Graphics | null = null
+  private key = ''
+
+  constructor(private readonly layer: Container) {}
+
+  update(bowl: Bowl | null, origin: Point, scale: number): void {
+    const key = bowl ? `${bowl.full}:${scale}` : ''
+    if (key !== this.key) {
+      this.g?.destroy()
+      this.g = null
+      this.key = key
+      if (bowl) {
+        this.g = drawPixels(bowl.full ? BOWL_FULL : BOWL_EMPTY, scale)
+        this.layer.addChildAt(this.g, 0)
+      }
+    }
+    if (bowl && this.g) this.g.position.set(bowl.x - origin.x, bowl.y - origin.y)
+  }
+
+  destroy(): void {
+    this.g?.destroy()
+    this.g = null
+  }
+}
+
+/** The red laser dot, drawn just off the cursor tip during laser play. */
+export class LaserDot {
+  private g: Graphics
+
+  constructor(layer: Container) {
+    this.g = new Graphics()
+    this.g.circle(0, 0, 10).fill({ color: 0xff2a2a, alpha: 0.25 })
+    this.g.circle(0, 0, 5).fill({ color: 0xff3b3b })
+    this.g.circle(-1.5, -1.5, 1.8).fill({ color: 0xffd0d0 })
+    this.g.visible = false
+    layer.addChild(this.g)
+  }
+
+  update(on: boolean, p: Point): void {
+    this.g.visible = on
+    if (on) this.g.position.set(p.x + 6, p.y + 10)
+  }
+
+  destroy(): void {
+    this.g.destroy()
+  }
+}

@@ -3,9 +3,9 @@ import { extend, useApplication, useTick } from '@pixi/react'
 import { Container, Sprite, type Ticker } from 'pixi.js'
 import type { AnimName, CatState, Point, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
-import { pixelScale, resolveAnim } from '../../shared/pet'
+import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
 import type { FrameSet, LoadedPet } from './pet/loadPet'
-import { Zzz } from './Zzz'
+import { BowlView, FoodBubble, LaserDot, Particles, heartStyle, zzzStyle } from './effects'
 
 extend({ Container, Sprite })
 
@@ -18,6 +18,16 @@ interface Props {
 
 /** How far the cursor must move with the button down before it counts as picking the cat up. */
 const DRAG_START_PX = 4
+/** How often stroking is reported to the main process. */
+const STROKE_EVERY_MS = 120
+
+interface Effects {
+  zzz: Particles
+  hearts: Particles
+  bubble: FoodBubble
+  bowl: BowlView
+  laser: LaserDot
+}
 
 /**
  * Draws the cat from the state the main process sends. React renders this once; after that
@@ -26,7 +36,8 @@ const DRAG_START_PX = 4
 export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
   const { app } = useApplication()
   const spriteRef = useRef<Sprite>(null)
-  const zzzRef = useRef<Container>(null)
+  const backRef = useRef<Container>(null)
+  const frontRef = useRef<Container>(null)
 
   // Live values read by the tick. Kept in a ref so updates never cause a React render.
   const live = useRef({
@@ -37,10 +48,12 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     nextBlink: 0,
     blinkUntil: 0,
     interactive: false,
+    pointer: '',
     pressed: null as Point | null,
     grabbed: false,
     swing: { angle: 0, speed: 0, lastX: 0, vx: 0 },
-    zzz: null as Zzz | null
+    stroke: { last: null as Point | null, total: 0, sentAt: 0 },
+    fx: null as Effects | null
   })
 
   const scale = pixelScale(pet.config.scale, window.devicePixelRatio)
@@ -80,6 +93,14 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     window.pusa.setInteractive(on)
   }, [])
 
+  /** Open hand over the cat, closed hand while carrying it. The canvas inherits it. */
+  const setPointer = useCallback((style: string): void => {
+    const L = live.current
+    if (L.pointer === style) return
+    L.pointer = style
+    document.body.style.cursor = style
+  }, [])
+
   // Messages from the main process.
   useEffect(() => {
     const offState = window.pusa.onCatState((s) => {
@@ -99,7 +120,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     }
   }, [])
 
-  // Mouse on the cat: click to poke, drag to pick up, right-click for the menu.
+  // Mouse on the cat: click to pat, drag to pick up, right-click for the menu.
   useEffect(() => {
     const canvas = app.canvas
     const L = live.current
@@ -156,25 +177,47 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
   }, [app, bounds, hit])
 
   useEffect(() => {
-    const zzz = new Zzz(zzzRef.current!)
-    live.current.zzz = zzz
-    return () => zzz.destroy()
+    const back = backRef.current!
+    const front = frontRef.current!
+    const fx: Effects = {
+      bowl: new BowlView(back),
+      zzz: new Particles(front, zzzStyle),
+      hearts: new Particles(front, heartStyle),
+      bubble: new FoodBubble(front),
+      laser: new LaserDot(front)
+    }
+    const L = live.current
+    L.fx = fx
+    return () => {
+      fx.zzz.clear()
+      fx.hearts.clear()
+      fx.bubble.destroy()
+      fx.bowl.destroy()
+      fx.laser.destroy()
+      L.fx = null
+    }
   }, [])
 
   const tick = useCallback(
     (ticker: Ticker) => {
       const sprite = spriteRef.current
       const L = live.current
-      if (!sprite) return
+      const fx = L.fx
+      if (!sprite || !fx) return
       const now = Date.now()
       const t = performance.now()
       const st = L.state
       if (L.animStart === 0) L.animStart = t
       if (L.nextBlink === 0) L.nextBlink = t + 3000
+      const cursorHere = { x: L.cursor.x - bounds.x, y: L.cursor.y - bounds.y }
 
       if (st.hidden) {
         sprite.visible = false
-        L.zzz?.clear()
+        fx.zzz.clear()
+        fx.hearts.clear()
+        fx.bubble.update(false, 0, 0, scale, t)
+        fx.bowl.update(null, bounds, scale)
+        fx.laser.update(false, cursorHere)
         setInteractive(false)
         ticker.maxFPS = 4
         return
@@ -226,29 +269,52 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         sprite.y < bounds.height + h * 2
 
       // Take the mouse only while it is on the cat (or dragging it); otherwise clicks go through.
-      setInteractive(L.pressed !== null || hit(L.cursor.x - bounds.x, L.cursor.y - bounds.y))
+      const over = hit(cursorHere.x, cursorHere.y)
+      setInteractive(L.pressed !== null || over)
+      setPointer(L.grabbed ? 'grabbing' : over ? 'grab' : '')
 
-      // Zzz while asleep, rising from its head.
-      const zzz = L.zzz
-      if (zzz) {
-        if (st.anim === 'sleep' && sprite.visible) {
-          zzz.emitFrom(sprite.x + 7 * scale * flip, sprite.y - 13 * scale, scale, t)
-        }
-        zzz.update(t)
+      // Stroking: the cursor gliding over the cat with no button pressed.
+      const sk = L.stroke
+      if (over && !L.pressed && sk.last) {
+        sk.total += Math.min(200, Math.hypot(L.cursor.x - sk.last.x, L.cursor.y - sk.last.y))
+      }
+      sk.last = over ? { ...L.cursor } : null
+      if (sk.total > 0 && t - sk.sentAt > STROKE_EVERY_MS) {
+        window.pusa.stroke(Math.round(sk.total))
+        sk.total = 0
+        sk.sentAt = t
       }
 
+      // Effects start at the top of the head, wherever this pose has it.
+      const [hx, hy] = headOf(pet.config, L.animName)
+      const headX = sprite.x + hx * scale * flip
+      const headY = sprite.y + hy * scale
+      if (sprite.visible && st.anim === 'sleep')
+        fx.zzz.emitFrom(headX + scale * flip, headY, scale, t)
+      if (sprite.visible && (st.anim === 'purr' || st.anim === 'rub'))
+        fx.hearts.emitFrom(headX, headY - 2 * scale, scale, t)
+      fx.zzz.update(t)
+      fx.hearts.update(t)
+      const asking =
+        sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'
+      fx.bubble.update(asking, headX, headY - 3 * scale, scale, t)
+      fx.bowl.update(st.bowl, bounds, scale)
+      fx.laser.update(st.laser, cursorHere)
+
       // Save power: full speed only while something moves on this monitor.
-      const busy = isMoving(st.motion, now) || L.pressed !== null
-      ticker.maxFPS = !sprite.visible ? (busy ? 30 : 8) : busy ? 60 : 24
+      const moving = isMoving(st.motion, now) || L.pressed !== null || st.laser
+      const effects = fx.zzz.active || fx.hearts.active || fx.bubble.active
+      ticker.maxFPS = moving ? 60 : !sprite.visible ? 8 : effects ? 30 : 24
     },
-    [bounds, frameSet, hit, pet, scale, setInteractive]
+    [bounds, frameSet, hit, pet, scale, setInteractive, setPointer]
   )
   useTick(tick)
 
   return (
     <pixiContainer>
+      <pixiContainer ref={backRef} />
       <pixiSprite ref={spriteRef} />
-      <pixiContainer ref={zzzRef} />
+      <pixiContainer ref={frontRef} />
     </pixiContainer>
   )
 }

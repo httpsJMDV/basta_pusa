@@ -17,6 +17,7 @@ const api: PusaApi = {
   grab: () => ipcRenderer.send('cat:grab'),
   release: () => ipcRenderer.send('cat:release'),
   click: () => ipcRenderer.send('cat:click'),
+  stroke: (distance) => ipcRenderer.send('cat:stroke', distance),
   showMenu: () => ipcRenderer.send('menu:show')
 }
 

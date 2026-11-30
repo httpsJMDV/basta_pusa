@@ -25,11 +25,15 @@ export function positionAt(m: Motion, t: number, cursor: Point): Point {
   }
 }
 
-/** Seconds until a falling cat reaches the floor. */
+/**
+ * Seconds until a falling (or jumping) cat reaches the floor. A jump starts on the floor with
+ * an upward speed (vy below zero), goes up, and comes back down.
+ */
 export function fallSeconds(m: Extract<Motion, { kind: 'fall' }>): number {
   const drop = m.floorY - m.y
-  if (drop <= 0) return 0
-  return (-m.vy + Math.sqrt(m.vy * m.vy + 2 * GRAVITY * drop)) / GRAVITY
+  const disc = m.vy * m.vy + 2 * GRAVITY * drop
+  if (disc < 0) return 0
+  return Math.max(0, (-m.vy + Math.sqrt(disc)) / GRAVITY)
 }
 
 /** True while the cat's position is changing on its own. */

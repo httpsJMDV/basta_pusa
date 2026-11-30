@@ -14,9 +14,16 @@ const FALLBACKS: Record<AnimName, AnimName[]> = {
   blink: ['sit'],
   walk: ['sit'],
   run: ['walk', 'sit'],
+  watch: ['sit'],
   sleep: ['sit'],
   dangle: ['fall', 'sit'],
-  fall: ['dangle', 'sit']
+  fall: ['dangle', 'sit'],
+  purr: ['sit'],
+  crouch: ['sit'],
+  pounce: ['fall', 'walk', 'sit'],
+  rub: ['purr', 'sit'],
+  eat: ['sit'],
+  sulk: ['sit']
 }
 
 export function resolveAnim(pet: PetConfig, name: AnimName): { name: AnimName; def: AnimDef } {
@@ -29,4 +36,15 @@ export function resolveAnim(pet: PetConfig, name: AnimName): { name: AnimName; d
 
 export function anchorOf(pet: PetConfig, name: AnimName): [number, number] {
   return resolveAnim(pet, name).def.anchor ?? pet.anchor
+}
+
+/** Top of the head in art pixels from the anchor (facing right). */
+export function headOf(pet: PetConfig, name: AnimName): [number, number] {
+  const { def } = resolveAnim(pet, name)
+  return def.head ?? [0, -Math.round((def.frameHeight ?? pet.frameHeight) * 0.8)]
+}
+
+/** How far in front of its feet the cat's mouth is while eating, in art pixels. */
+export function mouthReach(pet: PetConfig): number {
+  return pet.animations.eat?.mouth?.[0] ?? Math.round(pet.frameWidth * 0.3)
 }

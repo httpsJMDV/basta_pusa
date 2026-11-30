@@ -1,6 +1,16 @@
-import type { AnimName, CatState, Motion, PetConfig, Point } from '../../shared/types'
-import { fallSeconds, positionAt } from '../../shared/motion'
-import { anchorOf, pixelScale } from '../../shared/pet'
+import type {
+  AnimName,
+  Bowl,
+  CatState,
+  Mood,
+  Motion,
+  PetConfig,
+  Point,
+  Stats
+} from '../../shared/types'
+import { GRAVITY, fallSeconds, positionAt } from '../../shared/motion'
+import { anchorOf, mouthReach, pixelScale } from '../../shared/pet'
+import { START_STATS, change, drift, moodOf, type Activity } from './stats'
 import type { Screen, World } from './world'
 
 /** Everything the cat needs from outside, so tests can drive it with a fake clock. */
@@ -13,41 +23,114 @@ export interface CatDeps {
   setTimer(fn: () => void, ms: number): unknown
   clearTimer(handle: unknown): void
   emit(state: CatState): void
+  /** Saved stats to start from; a new cat when left out. */
+  stats?: Stats
 }
 
-export type CatCommand = 'sit' | 'walk' | 'sleep' | 'come'
-
-type Mode = 'idle' | 'walk' | 'run' | 'sleep' | 'held' | 'fall'
-
-/** Energy gained or spent per minute in each mode (0 to 100). */
-const ENERGY_PER_MIN: Record<Mode, number> = {
-  idle: -0.8,
-  walk: -2,
-  run: -4,
-  sleep: 6,
-  held: -1,
-  fall: 0
+/** What the cursor (JM) is doing, measured about 60 times a second. */
+export interface CursorInfo {
+  p: Point
+  /** Screen pixels per second. */
+  speed: number
+  /** How long since it last moved, in ms. */
+  stillMs: number
 }
+
+export type CatCommand = 'sit' | 'walk' | 'sleep' | 'come' | 'feed' | 'treat' | 'laser'
+
+type Mode =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sleep'
+  | 'held'
+  | 'fall'
+  | 'crouch'
+  | 'pounce'
+  | 'purr'
+  | 'rub'
+  | 'eat'
+  | 'sulk'
+
+type FallMotion = Extract<Motion, { kind: 'fall' }>
+
+const EFFORT: Record<Mode, Activity> = {
+  idle: 'rest',
+  sulk: 'rest',
+  purr: 'rest',
+  walk: 'active',
+  rub: 'active',
+  eat: 'active',
+  run: 'busy',
+  held: 'busy',
+  fall: 'busy',
+  crouch: 'busy',
+  pounce: 'busy',
+  sleep: 'sleep'
+}
+
+/** Reflex settings. Distances in screen pixels, times in ms. */
+export const TUNING = {
+  watchRange: 700,
+  watchAfterMoveMs: 2500,
+  pounceSpeed: 900,
+  pounceRangeX: 450,
+  pounceRangeUp: 350,
+  pounceCooldown: [6000, 15000],
+  laserPounceCooldown: [900, 2000],
+  crouchMs: [450, 900],
+  leapMaxX: 450,
+  rubStillMs: 1000,
+  rubRangeX: 140,
+  rubRangeUp: 170,
+  rubCooldown: [25_000, 60_000],
+  strokeDecayPerSec: 300,
+  strokeToPurr: 220,
+  strokeToForgive: 600,
+  followMs: [20_000, 45_000],
+  followGap: 140,
+  laserMs: 60_000,
+  retargetMs: 150,
+  hungryAt: 70
+} as const
 
 /**
- * The cat's body: where it is and what it is doing. Phase 1 decides on its own with simple
- * odds; in Phase 3 the AI soul will hand it plans instead.
+ * The cat's body: where it is, what it is doing, and its quick reflexes to the cursor. For now
+ * its bigger choices come from simple odds over its stats; in Phase 3 the AI soul takes over.
  */
 export class Cat {
   private mode: Mode = 'idle'
   private state: CatState
   private timer: unknown = null
-  private energy = 70
-  private energyAt: number
+  private bowlTimer: unknown = null
+  private stats: Stats
+  private statsAt: number
+  private bowl: Bowl | null = null
+  private cursorInfo: CursorInfo
+  private laserUntil = 0
+  private followUntil = 0
+  private pounceReadyAt = 0
+  private rubReadyAt = 0
+  private petGainAt = -Infinity
+  private strokeMeter = 0
+  private strokeAt = 0
+  private facingAt = -Infinity
+  private walkTarget: number | null = null
+  private retargetAt = 0
 
   constructor(private readonly d: CatDeps) {
-    this.energyAt = d.now()
+    this.stats = d.stats ?? START_STATS
+    this.statsAt = d.now()
+    this.cursorInfo = { p: d.cursor(), speed: 0, stillMs: 0 }
     const s = d.world.primary()
     this.state = {
       anim: 'sit',
       facing: 1,
       motion: { kind: 'still', x: s.workArea.x + s.workArea.width / 2, y: d.world.floorY(s) },
       hidden: false,
+      need: null,
+      bowl: null,
+      laser: false,
       seq: 0
     }
   }
@@ -60,9 +143,13 @@ export class Cat {
     return this.mode
   }
 
-  energyLevel(): number {
-    this.tickEnergy()
-    return this.energy
+  getStats(): Stats {
+    this.tickStats()
+    return this.stats
+  }
+
+  mood(): Mood {
+    return moodOf(this.getStats())
   }
 
   position(): Point {
@@ -78,10 +165,11 @@ export class Cat {
     this.walkTo(min + 120 + this.d.random() * 300, false, s)
   }
 
-  // ---------- input ----------
+  // ---------- input from JM ----------
 
   grab(): void {
     if (this.state.hidden) return
+    this.affect({ affection: -0.5 }) // cats put up with being carried
     this.enter('held')
     this.set('dangle', { kind: 'held' })
   }
@@ -89,19 +177,138 @@ export class Cat {
   /** Let go of the cat. `velocity` is how fast the cursor was moving, so it can be tossed. */
   release(velocity: Point): void {
     if (this.mode !== 'held') return
+    if (Math.hypot(velocity.x, velocity.y) > 1500) this.affect({ affection: -3 }) // too rough
     const c = this.d.cursor()
     const s = this.d.world.screenAt(c)
     const feet = { x: c.x, y: c.y + this.holdToFeet(s) }
     this.fallFrom(feet, s, clamp(velocity.x * 0.5, -900, 900), clamp(velocity.y * 0.5, -1100, 600))
   }
 
+  /** A click on the cat: a pat. Wakes it if asleep, stops it if walking. */
   click(): void {
-    if (this.mode === 'sleep' || this.mode === 'walk' || this.mode === 'run') this.idle()
+    if (this.state.hidden) return
+    const now = this.d.now()
+    switch (this.mode) {
+      case 'sleep':
+        this.affect({ affection: -1 }) // woken up, a bit grumpy
+        return this.idle()
+      case 'walk':
+      case 'run':
+        if (!this.state.laser) this.idle()
+        return
+      case 'sulk':
+        return this.stroke(150)
+      case 'idle':
+      case 'rub':
+      case 'purr':
+        if (now - this.petGainAt > 1500) {
+          this.petGainAt = now
+          this.affect({ affection: 2 })
+        }
+        return this.purr(2500)
+    }
+  }
+
+  /** The cursor moved across the cat: stroking it. Enough of it and it purrs. */
+  stroke(distance: number): void {
+    if (this.state.hidden || distance <= 0) return
+    const now = this.d.now()
+    const decayed = ((now - this.strokeAt) / 1000) * TUNING.strokeDecayPerSec
+    this.strokeMeter = Math.max(0, this.strokeMeter - decayed) + distance
+    this.strokeAt = now
+    switch (this.mode) {
+      case 'sleep':
+        this.affect({ affection: distance * 0.0005 }) // purrs in its sleep
+        return
+      case 'sulk':
+        if (this.strokeMeter >= TUNING.strokeToForgive) {
+          this.strokeMeter = 0
+          this.affect({ affection: 8 })
+          this.purr(3000)
+        }
+        return
+      case 'purr':
+        if (now - this.petGainAt > 1000) {
+          this.petGainAt = now
+          this.affect({ affection: 1.2 })
+        }
+        this.after(2000, () => this.idle()) // keeps purring while the stroking goes on
+        return
+      case 'idle':
+      case 'walk':
+      case 'rub':
+        if (this.state.laser || this.strokeMeter < TUNING.strokeToPurr) return
+        this.petGainAt = now
+        this.affect({ affection: 1.5 })
+        return this.purr(2500)
+    }
+  }
+
+  /** Reflexes: called every cursor tick. Watches, pounces, rubs, follows. */
+  react(c: CursorInfo): void {
+    this.cursorInfo = c
+    if (this.state.hidden) return
+    const now = this.d.now()
+    if (this.state.laser && now >= this.laserUntil) return this.stopLaser()
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
+    if (this.mode === 'crouch') return
+
+    const here = this.position()
+    const s = this.d.world.screenAt(here)
+    const sameScreen = this.d.world.screenAt(c.p).id === s.id
+    const dx = c.p.x - here.x
+    const up = this.d.world.floorY(s) - c.p.y // how high above the floor the cursor is
+
+    if (this.state.laser) return this.chase(c, s, sameScreen, dx, up)
+
+    if (this.mode === 'rub') {
+      const gone = Math.abs(dx) > TUNING.rubRangeX * 1.4 || up > TUNING.rubRangeUp * 1.4
+      if (gone) this.idle()
+      return
+    }
+    const moving = this.mode === 'walk' || this.mode === 'run'
+    if (!sameScreen || (this.mode !== 'idle' && !moving)) return
+
+    // Pounce when the cursor darts past close by.
+    const darting =
+      c.speed >= TUNING.pounceSpeed &&
+      Math.abs(dx) <= TUNING.pounceRangeX &&
+      up > -20 &&
+      up <= TUNING.pounceRangeUp
+    const canPounce = this.mode !== 'run' && now >= this.pounceReadyAt && this.stats.energy > 30
+    if (darting && canPounce) return this.crouch(c.p, s)
+
+    const following = now < this.followUntil
+    if (moving) {
+      if (following) this.chaseX(c.p.x - Math.sign(dx) * 60, Math.abs(dx) > 500, s)
+      return
+    }
+
+    // Rub against the cursor when it rests beside the cat.
+    const resting =
+      c.stillMs >= TUNING.rubStillMs &&
+      Math.abs(dx) <= TUNING.rubRangeX &&
+      up > -10 &&
+      up <= TUNING.rubRangeUp
+    if (resting && now >= this.rubReadyAt && this.stats.affection >= 30) {
+      this.rubReadyAt = now + this.rand(...TUNING.rubCooldown)
+      return this.rubAgainst(c.p, s)
+    }
+
+    if (following && Math.abs(dx) > TUNING.followGap) {
+      return this.chaseX(c.p.x - Math.sign(dx) * 60, Math.abs(dx) > 500, s)
+    }
+    this.watch(c, dx)
   }
 
   command(c: CatCommand): void {
-    if (this.state.hidden || this.mode === 'held' || this.mode === 'fall') return
-    if (c === 'sit') this.idle(this.rand(20_000, 30_000))
+    if (this.state.hidden) return
+    if (c === 'laser') return this.toggleLaser()
+    if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
+    if (this.mode === 'crouch') return
+    if (c === 'feed') this.feed()
+    else if (c === 'treat') this.treat()
+    else if (c === 'sit') this.idle(this.rand(20_000, 30_000))
     else if (c === 'walk') this.wander(false)
     else if (c === 'sleep') this.sleep()
     else this.comeHere()
@@ -112,7 +319,8 @@ export class Cat {
     if (hidden) {
       const p = this.position()
       this.enter('idle')
-      this.state = { ...this.state, hidden: true }
+      this.laserUntil = 0
+      this.state = { ...this.state, hidden: true, laser: false }
       this.set('sit', { kind: 'still', x: p.x, y: p.y })
     } else {
       this.state = { ...this.state, hidden: false }
@@ -122,6 +330,8 @@ export class Cat {
 
   /** Monitors were added, removed or rearranged, or the taskbar moved. */
   screensChanged(): void {
+    if (this.bowl && !this.d.world.contains({ x: this.bowl.x, y: this.bowl.y - 1 }))
+      this.setBowl(null)
     if (this.mode === 'held') return
     const p = this.position()
     if (!this.d.world.contains({ x: p.x, y: p.y - 1 })) {
@@ -135,19 +345,37 @@ export class Cat {
     if (!this.state.hidden) this.settle()
   }
 
-  // ---------- behaviour ----------
+  // ---------- its own choices ----------
 
   private decide(): void {
-    const e = this.energyLevel()
-    const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep'>([
+    if (this.state.laser) return this.idle()
+    const s = this.getStats()
+    if (this.bowl?.full && s.hunger > 15) return this.goEat()
+    const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep' | 'follow' | 'sulk' | 'beg'>([
       ['walk', 3],
-      ['run', 0.4],
+      ['run', s.energy > 60 ? 0.6 : 0.2],
       ['sit', 1.5],
-      ['sleep', e < 25 ? 6 : e < 50 ? 0.8 : 0.1]
+      ['sleep', s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1],
+      ['follow', s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0],
+      ['sulk', s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0],
+      ['beg', s.hunger > TUNING.hungryAt ? 3 : 0] // goes to JM for food
     ])
-    if (choice === 'walk' || choice === 'run') this.wander(choice === 'run')
-    else if (choice === 'sleep') this.sleep()
-    else this.idle()
+    switch (choice) {
+      case 'walk':
+      case 'run':
+        return this.wander(choice === 'run')
+      case 'sleep':
+        return this.sleep()
+      case 'follow':
+        this.followUntil = this.d.now() + this.rand(...TUNING.followMs)
+        return this.comeHere()
+      case 'sulk':
+        return this.sulk()
+      case 'beg':
+        return this.comeHere()
+      default:
+        return this.idle()
+    }
   }
 
   private idle(ms = this.rand(3000, 9000), p: Point = this.position()): void {
@@ -163,6 +391,33 @@ export class Cat {
     this.after(ms, () => this.idle())
   }
 
+  private purr(ms: number, at: Point = this.position()): void {
+    this.enter('purr')
+    this.set('purr', { kind: 'still', x: at.x, y: at.y })
+    this.after(ms, () => this.idle())
+  }
+
+  /** Back turned on JM; ignores the cursor until petted a lot or it gets over it. */
+  private sulk(): void {
+    const p = this.position()
+    const away: 1 | -1 = this.cursorInfo.p.x >= p.x ? -1 : 1
+    this.enter('sulk')
+    this.set('sulk', { kind: 'still', x: p.x, y: p.y }, away)
+    this.after(this.rand(10_000, 25_000), () => this.idle())
+  }
+
+  /** Sitting: eyes on the cursor while it moves nearby, turning to face it. */
+  private watch(c: CursorInfo, dx: number): void {
+    const now = this.d.now()
+    const near = Math.abs(dx) <= TUNING.watchRange
+    const anim: AnimName = near && c.stillMs < TUNING.watchAfterMoveMs ? 'watch' : 'sit'
+    let facing = this.state.facing
+    if (near && Math.abs(dx) > 12 && now - this.facingAt > 400) facing = dx > 0 ? 1 : -1
+    if (anim === this.state.anim && facing === this.state.facing) return
+    if (facing !== this.state.facing) this.facingAt = now
+    this.set(anim, this.state.motion, facing)
+  }
+
   /** Walk a random distance, turning around when there is no room ahead. */
   private wander(run: boolean): void {
     const p = this.position()
@@ -174,44 +429,229 @@ export class Cat {
     this.walkTo(p.x + dir * dist, run, s)
   }
 
+  /** Walk to the cursor, stopping just beside it. Walks in from the side of another monitor. */
   private comeHere(): void {
-    const c = this.d.cursor()
+    const c = this.cursorInfo.p
     const target = this.d.world.screenAt(c)
     const here = this.d.world.screenAt(this.position())
     if (target.id !== here.id) {
-      // Walk in from the side of that screen nearest the cursor.
       const half = this.halfWidth(target)
       const left = target.workArea.x
       const right = left + target.workArea.width
       const x = c.x - left < right - c.x ? left - half : right + half
       this.set('sit', { kind: 'still', x, y: this.d.world.floorY(target) })
     }
-    this.walkTo(c.x, Math.abs(c.x - this.position().x) > 400, target)
+    const from = this.position().x
+    const gap = Math.sign(c.x - from) * 40
+    this.walkTo(c.x - gap, Math.abs(c.x - from) > 400, target)
   }
 
-  private walkTo(targetX: number, run: boolean, s: Screen): void {
+  /** Walk toward a moving target without restarting the walk on every tiny change. */
+  private chaseX(x: number, run: boolean, s: Screen): void {
+    const now = this.d.now()
+    if (now < this.retargetAt) return
+    const moving = this.mode === 'walk' || this.mode === 'run'
+    const sameGait = (this.mode === 'run') === run
+    if (moving && sameGait && this.walkTarget !== null && Math.abs(this.walkTarget - x) < 50) return
+    this.retargetAt = now + TUNING.retargetMs
+    this.walkTo(x, run, s)
+  }
+
+  private walkTo(targetX: number, run: boolean, s: Screen, then?: (at: Point) => void): void {
     const p = this.position()
     const floor = this.d.world.floorY(s)
     const [min, max] = this.d.world.walkRange(s, this.halfWidth(s))
     const tx = clamp(targetX, min, max)
     const dx = tx - p.x
-    if (Math.abs(dx) < 2) return this.idle()
+    if (Math.abs(dx) < 2) {
+      const at = { x: p.x, y: floor }
+      return then ? then(at) : this.idle(undefined, at)
+    }
     const speed = run ? this.d.pet.speed.run : this.d.pet.speed.walk
     const ms = (Math.abs(dx) / speed) * 1000
     const now = this.d.now()
     this.enter(run ? 'run' : 'walk')
+    this.walkTarget = targetX
     this.set(
       run ? 'run' : 'walk',
       { kind: 'line', x: p.x, y: floor, vx: Math.sign(dx) * speed, t0: now, t1: now + ms },
       dx > 0 ? 1 : -1
     )
-    this.after(ms, () => this.stopAt({ x: tx, y: floor }))
+    // Arrive exactly on the target (no rounding drift).
+    const at = { x: tx, y: floor }
+    this.after(ms, () => (then ? then(at) : this.idle(undefined, at)))
   }
+
+  // ---------- pounce ----------
+
+  private crouch(target: Point, s: Screen): void {
+    const p = this.position()
+    this.enter('crouch')
+    this.set(
+      'crouch',
+      { kind: 'still', x: p.x, y: this.d.world.floorY(s) },
+      target.x >= p.x ? 1 : -1
+    )
+    this.after(this.rand(...TUNING.crouchMs), () => this.leap(s))
+  }
+
+  /** Jump at wherever the cursor is now, high enough for its paws to reach it. */
+  private leap(s: Screen): void {
+    const now = this.d.now()
+    const c = this.cursorInfo.p
+    const p = this.position()
+    const floor = this.d.world.floorY(s)
+    const [minX, maxX] = this.d.world.walkRange(s, this.halfWidth(s))
+    const tx = clamp(clamp(c.x, p.x - TUNING.leapMaxX, p.x + TUNING.leapMaxX), minX, maxX)
+    const height = clamp(floor - c.y - this.bodyHeight(s) * 0.5, 24, 320)
+    const vy = -Math.sqrt(2 * GRAVITY * height)
+    const air = (2 * -vy) / GRAVITY
+    const vx = (tx - p.x) / air
+    const [lo, hi] = this.state.laser ? TUNING.laserPounceCooldown : TUNING.pounceCooldown
+    this.pounceReadyAt = now + this.rand(lo, hi)
+    const motion: FallMotion = {
+      kind: 'fall',
+      x: p.x,
+      y: floor,
+      vx,
+      vy,
+      t0: now,
+      floorY: floor,
+      minX,
+      maxX
+    }
+    const landed = positionAt(motion, Infinity, c)
+    this.enter('pounce')
+    this.set('pounce', motion, vx > 1 ? 1 : vx < -1 ? -1 : this.state.facing)
+    this.after(fallSeconds(motion) * 1000, () => this.landPounce(landed, s))
+  }
+
+  private landPounce(at: Point, s: Screen): void {
+    const c = this.cursorInfo.p
+    const caught =
+      Math.abs(c.x - at.x) < 80 && this.d.world.floorY(s) - c.y < this.bodyHeight(s) * 2.5
+    if (caught) {
+      this.affect({ affection: 1 })
+      return this.purr(1200, at) // got it!
+    }
+    this.idle(this.rand(800, 2500), at)
+  }
+
+  // ---------- rub ----------
+
+  private rubAgainst(c: Point, s: Screen): void {
+    const p = this.position()
+    const side: 1 | -1 = c.x >= p.x ? 1 : -1
+    const spot = c.x - side * this.halfWidth(s) * 0.85 // head ends up against the cursor
+    if (Math.abs(spot - p.x) < 6) return this.rub(side, p)
+    this.walkTo(spot, false, s, (at) => this.rub(side, at))
+  }
+
+  private rub(side: 1 | -1, at: Point): void {
+    this.enter('rub')
+    this.affect({ affection: 1.5 })
+    this.set('rub', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(this.rand(2500, 4000), () => this.idle())
+  }
+
+  // ---------- food ----------
+
+  private feed(): void {
+    const p = this.position()
+    const s = this.d.world.screenAt(p)
+    const [min, max] = this.d.world.walkRange(s, this.halfWidth(s))
+    const gap = this.halfWidth(s) * 2.2
+    let x = p.x + this.state.facing * gap
+    if (x < min || x > max) x = p.x - this.state.facing * gap
+    this.setBowl({ x: clamp(x, min, max), y: this.d.world.floorY(s), full: true })
+    this.goEat()
+  }
+
+  private goEat(): void {
+    const bowl = this.bowl
+    if (!bowl?.full) return this.idle()
+    const p = this.position()
+    const s = this.d.world.screenAt({ x: bowl.x, y: bowl.y - 1 })
+    const side: 1 | -1 = bowl.x >= p.x ? 1 : -1
+    const spot = bowl.x - side * mouthReach(this.d.pet) * this.scale(s)
+    if (Math.abs(spot - p.x) < 4) return this.eat(side, { x: p.x, y: bowl.y })
+    this.walkTo(spot, false, s, (at) => this.eat(side, at))
+  }
+
+  private eat(side: 1 | -1, at: Point): void {
+    this.enter('eat')
+    this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(this.rand(5000, 7000), () => {
+      this.affect({ hunger: -60, affection: 6 })
+      if (this.bowl) this.setBowl({ ...this.bowl, full: false }, 15_000)
+      this.purr(2000, at)
+    })
+  }
+
+  private treat(): void {
+    this.affect({ hunger: -15, affection: 4 })
+    this.purr(2500)
+  }
+
+  private setBowl(bowl: Bowl | null, removeAfterMs?: number): void {
+    if (this.bowlTimer !== null) this.d.clearTimer(this.bowlTimer)
+    this.bowlTimer = null
+    this.bowl = bowl
+    if (bowl && removeAfterMs) {
+      this.bowlTimer = this.d.setTimer(() => {
+        this.bowlTimer = null
+        this.bowl = null
+        this.set(this.state.anim, this.state.motion) // tell the overlays it is gone
+      }, removeAfterMs)
+    }
+  }
+
+  // ---------- laser ----------
+
+  private toggleLaser(): void {
+    if (this.state.laser) return this.stopLaser()
+    if (this.mode === 'held' || this.mode === 'fall') return
+    this.laserUntil = this.d.now() + TUNING.laserMs
+    this.state = { ...this.state, laser: true }
+    if (this.mode === 'pounce' || this.mode === 'crouch')
+      this.set(this.state.anim, this.state.motion)
+    else this.idle()
+  }
+
+  private stopLaser(): void {
+    this.laserUntil = 0
+    this.state = { ...this.state, laser: false }
+    const busy = ['held', 'fall', 'pounce', 'crouch', 'sleep'].includes(this.mode)
+    if (busy) this.set(this.state.anim, this.state.motion)
+    else this.idle()
+  }
+
+  /** Laser play: run after the cursor and pounce on it whenever it is close. */
+  private chase(c: CursorInfo, s: Screen, sameScreen: boolean, dx: number, up: number): void {
+    if (this.mode === 'sleep' || this.mode === 'eat') return
+    if (this.stats.energy < 12) {
+      this.stopLaser()
+      return this.sleep() // played out
+    }
+    if (!sameScreen) {
+      if (this.mode !== 'walk' && this.mode !== 'run') this.comeHere()
+      return
+    }
+    const now = this.d.now()
+    if (Math.abs(dx) < 170 && up > -20 && up < 260 && now >= this.pounceReadyAt) {
+      return this.crouch(c.p, s)
+    }
+    if (Math.abs(dx) > 50) return this.chaseX(c.p.x - Math.sign(dx) * 20, true, s)
+    if (this.mode !== 'idle') this.idle(undefined)
+    else this.watch(c, dx)
+  }
+
+  // ---------- falling ----------
 
   private fallFrom(p: Point, s: Screen, vx: number, vy: number): void {
     const floorY = this.d.world.floorY(s)
     const [minX, maxX] = this.d.world.walkRange(s, this.halfWidth(s))
-    const motion: Extract<Motion, { kind: 'fall' }> = {
+    const motion: FallMotion = {
       kind: 'fall',
       x: clamp(p.x, minX, maxX),
       y: Math.min(p.y, floorY),
@@ -226,12 +666,7 @@ export class Cat {
     this.enter('fall')
     this.set('fall', motion, facing)
     const landed = positionAt(motion, Infinity, this.d.cursor())
-    this.after(fallSeconds(motion) * 1000, () => this.stopAt(landed, this.rand(2500, 5000)))
-  }
-
-  /** End a move exactly where it was headed (no rounding drift), then sit. */
-  private stopAt(p: Point, idleMs?: number): void {
-    this.idle(idleMs, p)
+    this.after(fallSeconds(motion) * 1000, () => this.idle(this.rand(2500, 5000), landed))
   }
 
   /** Fall if it is above the floor, otherwise stand on it. */
@@ -246,8 +681,9 @@ export class Cat {
   // ---------- helpers ----------
 
   private enter(mode: Mode): void {
-    this.tickEnergy()
+    this.tickStats()
     this.mode = mode
+    this.walkTarget = null
     if (this.timer !== null) this.d.clearTimer(this.timer)
     this.timer = null
   }
@@ -261,29 +697,48 @@ export class Cat {
   }
 
   private set(anim: AnimName, motion: Motion, facing: 1 | -1 = this.state.facing): void {
-    this.state = { anim, motion, facing, hidden: this.state.hidden, seq: this.state.seq + 1 }
+    const hungry = this.getStats().hunger > TUNING.hungryAt && this.mode !== 'eat'
+    this.state = {
+      anim,
+      motion,
+      facing,
+      hidden: this.state.hidden,
+      need: hungry ? 'food' : null,
+      bowl: this.bowl ? { ...this.bowl } : null,
+      laser: this.state.laser,
+      seq: this.state.seq + 1
+    }
     this.d.emit(this.state)
   }
 
-  private tickEnergy(): void {
+  private tickStats(): void {
     const now = this.d.now()
-    this.energy = clamp(
-      this.energy + (ENERGY_PER_MIN[this.mode] * (now - this.energyAt)) / 60_000,
-      0,
-      100
-    )
-    this.energyAt = now
+    this.stats = drift(this.stats, (now - this.statsAt) / 60_000, EFFORT[this.mode])
+    this.statsAt = now
+  }
+
+  private affect(d: Partial<Stats>): void {
+    this.tickStats()
+    this.stats = change(this.stats, d)
+  }
+
+  private scale(s: Screen): number {
+    return pixelScale(this.d.pet.scale, s.scaleFactor)
   }
 
   private halfWidth(s: Screen): number {
-    return (this.d.pet.frameWidth * pixelScale(this.d.pet.scale, s.scaleFactor)) / 2 - 4
+    return (this.d.pet.frameWidth * this.scale(s)) / 2 - 4
+  }
+
+  private bodyHeight(s: Screen): number {
+    return this.d.pet.frameHeight * this.scale(s) * 0.8
   }
 
   /** From the scruff (under the cursor) down to the feet. */
   private holdToFeet(s: Screen): number {
     const [, ay] = anchorOf(this.d.pet, 'dangle')
     const [, fy] = anchorOf(this.d.pet, 'fall')
-    return (fy - ay) * this.d.pet.frameHeight * pixelScale(this.d.pet.scale, s.scaleFactor)
+    return (fy - ay) * this.d.pet.frameHeight * this.scale(s)
   }
 
   private rand(min: number, max: number): number {
