@@ -7,6 +7,13 @@ export interface TrayActions {
   status: () => { mood: Mood; stats: Stats; laser: boolean; hidden: boolean }
   command: (c: CatCommand) => void
   setHidden: (hidden: boolean) => void
+  openSetup: () => void
+  openDiary: () => void
+  hasProfile: () => boolean
+  /** Developer only: ask the soul for a plan right now. */
+  thinkNow?: () => void
+  /** Developer only: write a diary entry now instead of waiting three days. */
+  writeDiaryNow?: () => void
   openDevTools?: () => void
   quit: () => void
 }
@@ -39,8 +46,12 @@ export function buildMenu(a: TrayActions): Menu {
     { type: 'separator' },
     hidden
       ? { label: 'Show', click: () => a.setHidden(false) }
-      : { label: 'Hide', click: () => a.setHidden(true) }
+      : { label: 'Hide', click: () => a.setHidden(true) },
+    { label: `Read ${a.petName()}'s diary`, click: a.openDiary, enabled: a.hasProfile() },
+    { label: a.hasProfile() ? 'Pet settings…' : 'Meet your pet…', click: a.openSetup }
   ]
+  if (a.thinkNow) items.push({ label: 'Think now (dev)', click: a.thinkNow })
+  if (a.writeDiaryNow) items.push({ label: 'Write diary now (dev)', click: a.writeDiaryNow })
   if (a.openDevTools) items.push({ label: 'Dev tools', click: a.openDevTools })
   items.push({ type: 'separator' }, { label: 'Quit', click: a.quit })
   return Menu.buildFromTemplate(items)

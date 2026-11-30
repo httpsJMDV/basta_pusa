@@ -1,0 +1,103 @@
+@import 'tailwindcss';
+
+/*
+ * Pusa's app windows: warm neutrals, near-black ink, and the cat's orange as the only accent.
+ * Windows 11's own typeface (Segoe UI Variable) keeps it native and crisp.
+ */
+@theme {
+  --color-canvas: #faf8f5;
+  --color-canvas-deep: #f3efe9;
+  --color-surface: #ffffff;
+  --color-line: #e9e4dc;
+  --color-line-strong: #d8d1c6;
+  --color-ink: #1c1820;
+  --color-muted: #6b6474;
+  --color-faint: #a29ba9;
+
+  --color-accent: #e07a2e;
+  --color-accent-strong: #b85a17;
+  --color-accent-soft: #fdf1e6;
+  --color-accent-line: #f1c39b;
+
+  --color-side: #17141c;
+  --color-side-raise: #211d27;
+  --color-side-line: #2e2936;
+  --color-side-text: #f1ecf5;
+  --color-side-muted: #8f8899;
+
+  --color-good: #2f7d57;
+  --color-bad: #b3412e;
+
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+input,
+textarea,
+article {
+  user-select: text;
+}
+
+::selection {
+  background: var(--color-accent-line);
+}
+
+/* Thin, quiet scrollbars. */
+::-webkit-scrollbar {
+  width: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border-radius: 10px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.rise {
+  animation: rise 220ms ease-out both;
+}
+
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}
+.sweep {
+  animation: sweep 1.3s ease-in-out infinite;
+}

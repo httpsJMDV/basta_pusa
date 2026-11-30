@@ -429,6 +429,7 @@ function icon(size, scale) {
 write('resources/tray.png', icon(16, 1))
 write('resources/tray@2x.png', icon(32, 2))
 write('build/icon.png', icon(256, 20))
+write('resources/icon.png', icon(256, 20))
 
 const previewAt = process.argv.indexOf('--preview')
 if (previewAt > 0) {

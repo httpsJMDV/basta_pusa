@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { CatState, Point, PusaApi } from '../shared/types'
+import type { CatState, DiaryApi, Point, PusaApi, SetupApi } from '../shared/types'
 
 function listen<T>(channel: string, cb: (payload: T) => void): () => void {
   const handler = (_: IpcRendererEvent, payload: T): void => cb(payload)
@@ -21,4 +21,22 @@ const api: PusaApi = {
   showMenu: () => ipcRenderer.send('menu:show')
 }
 
+// The setup and diary windows' calls. The main process answers each only from its own window,
+// and never sends a saved key back: the setup page only learns whether one is saved.
+const setup: SetupApi = {
+  load: () => ipcRenderer.invoke('setup:load'),
+  meet: (profile, keys) => ipcRenderer.invoke('setup:meet', profile, keys),
+  basicCard: (profile) => ipcRenderer.invoke('setup:basic-card', profile),
+  keep: (profile) => ipcRenderer.invoke('setup:keep', profile),
+  done: () => ipcRenderer.send('setup:done'),
+  openGroq: () => ipcRenderer.send('setup:open-groq')
+}
+
+const diary: DiaryApi = {
+  load: () => ipcRenderer.invoke('diary:load'),
+  onChange: (cb) => listen<void>('diary:changed', cb)
+}
+
 contextBridge.exposeInMainWorld('pusa', api)
+contextBridge.exposeInMainWorld('pusaSetup', setup)
+contextBridge.exposeInMainWorld('pusaDiary', diary)
