@@ -1,0 +1,11 @@
+node_modules
+dist
+out
+.DS_Store
+.eslintcache
+*.log*
+
+# Groq keys and other secrets. Commit .env.example only.
+.env
+.env.*
+!.env.example
