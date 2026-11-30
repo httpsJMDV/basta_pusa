@@ -25,13 +25,31 @@ npm run typecheck
 - Tray icon and right-click menu: Come here, Sit, Walk around, Sleep, Hide/Show, Quit.
 - Handles monitors being plugged in or out and the taskbar moving.
 
+## What works (Phase 2: reflexes and the cursor)
+
+The cursor is JM. The cat reacts to it instantly, with no AI involved:
+
+- **Watches** the cursor while it moves nearby and turns to face it.
+- **Pounces** when the cursor darts past near the bottom of the screen: crouches, wiggles, leaps.
+  Catching it makes the cat happy. Not when it is tired, and not again straight away.
+- **Rubs** against the cursor when it rests beside the cat.
+- **Petting**: glide the cursor over the cat, or click it, and it purrs with hearts.
+- **Stats**: hunger, energy and love (affection) change over time and with how it is treated
+  (petting and food up; tossing it around down). Saved to `%APPDATA%\Pusa\save.json`; time away
+  makes it rested and hungrier.
+- **Moods from stats**: loves you a lot → follows you around; feels ignored → sulks with its back
+  turned until petted a lot; hungry → fish bubble and comes to ask.
+- **Menu** shows the mood and stats, and adds Feed (a bowl appears; it walks over and eats),
+  Give a treat, and Play laser (a red dot on the cursor for a minute; it chases and pounces).
+
 ## Folders
 
 ```text
-src/main/          Electron main: overlays, tray, cursor watcher
-src/main/body/     the cat's body: position, moves, energy (no Electron, fully tested)
+src/main/          Electron main: overlays, tray, cursor watcher, save file
+src/main/body/     the cat's body: moves, reflexes, stats (no Electron, fully tested)
 src/preload/       the small API the overlay page gets (window.pusa)
-src/renderer/      the overlay page: Pixi draws the cat, zzz, hit testing
+src/renderer/      the overlay page: Pixi draws the cat, effects (zzz, hearts, bubble, bowl,
+                   laser), hit testing and stroke detection
 src/shared/        types and motion maths used by both sides
 pets/cat/          config.json + sprites.png (one folder per pet)
 scripts/           make-placeholder-cat.mjs draws the placeholder cat

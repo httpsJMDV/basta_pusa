@@ -1,6 +1,20 @@
 // Types shared by the main process (the cat's body) and the overlay windows (what you see).
 
-export type AnimName = 'sit' | 'blink' | 'walk' | 'run' | 'sleep' | 'dangle' | 'fall'
+export type AnimName =
+  | 'sit'
+  | 'blink'
+  | 'watch' // sitting, eyes on the cursor
+  | 'walk'
+  | 'run'
+  | 'sleep'
+  | 'dangle'
+  | 'fall'
+  | 'purr' // happy eyes, hearts
+  | 'crouch' // wiggling before a pounce
+  | 'pounce'
+  | 'rub' // leaning on the cursor
+  | 'eat'
+  | 'sulk' // back turned
 
 export interface Point {
   x: number
@@ -30,6 +44,13 @@ export interface AnimDef {
   /** Only when this sheet uses a different frame size from the pet's. */
   frameWidth?: number
   frameHeight?: number
+  /**
+   * Top of the head, in art pixels from the anchor, as drawn facing right. Hearts, z's and
+   * bubbles start here.
+   */
+  head?: [number, number]
+  /** Eating only: where the mouth is, so the cat stands with it over the bowl. */
+  mouth?: [number, number]
 }
 
 /** pets/<id>/config.json */
@@ -81,15 +102,36 @@ export type Motion =
     }
   | { kind: 'held' }
 
+/** Things the cat uses that are drawn next to it. */
+export interface Bowl {
+  x: number
+  y: number
+  full: boolean
+}
+
 export interface CatState {
   anim: AnimName
   /** 1 = facing right, -1 = facing left. */
   facing: 1 | -1
   motion: Motion
   hidden: boolean
+  /** Shows a bubble above its head asking for something. */
+  need: 'food' | null
+  bowl: Bowl | null
+  /** Laser play: a red dot is drawn at the cursor and the cat chases it. */
+  laser: boolean
   /** Goes up by one on every change. */
   seq: number
 }
+
+/** 0 to 100 each. Hunger goes up as it gets hungry. */
+export interface Stats {
+  hunger: number
+  energy: number
+  affection: number
+}
+
+export type Mood = 'happy' | 'clingy' | 'playful' | 'sleepy' | 'hungry' | 'sulky' | 'content'
 
 /** What the preload script exposes to the overlay as `window.pusa`. */
 export interface PusaApi {
@@ -104,5 +146,7 @@ export interface PusaApi {
   grab(): void
   release(): void
   click(): void
+  /** The cursor moved this many pixels across the cat without clicking: petting. */
+  stroke(distance: number): void
   showMenu(): void
 }

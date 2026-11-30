@@ -38,6 +38,22 @@ const HEAD = [
   '..kkkkkkk..'
 ]
 const HEAD_BLINK = HEAD.map((row, i) => (i === 4 ? 'koooooooook' : i === 5 ? 'kokkoookkok' : row))
+// ^ ^ eyes, for purring and rubbing
+const HEAD_HAPPY = HEAD.map((row, i) => (i === 4 ? 'kookoookook' : i === 5 ? 'kokokokokok' : row))
+// Eyes turned to the side it faces, for watching the cursor
+const HEAD_LOOK = HEAD.map((row, i) => (i === 4 || i === 5 ? 'koookoookok' : row))
+// Seen from behind, for sulking
+const HEAD_BACK = [
+  '.k.......k.',
+  'kok.....kok',
+  'kookkkkkook',
+  'kooodddoook',
+  'koooooooook',
+  'kooodddoook',
+  'koooooooook',
+  '.koooooook.',
+  '..kkkkkkk..'
+]
 
 const SIT_BODY = [
   '.kooowwwoook.',
@@ -53,6 +69,34 @@ const SIT_BODY = [
 ]
 const SIT_TAIL_A = ['.....o.', '......o', '......o', 'ooodooo', 'ooodoo.']
 const SIT_TAIL_B = ['.......', '....oo.', '......o', 'ooodooo', 'ooodoo.']
+
+const SIT_BACK = [
+  '.koooooooook.',
+  'koooodddooook',
+  'koooooooooook',
+  'koooodddooook',
+  'koooooooooook',
+  'koooodddooook',
+  'koooooooooook',
+  'koooooooooook',
+  'kwwooooooowwk',
+  '.kkkkkkkkkkk.'
+]
+// Tail straight up beside the back, flicking.
+const SULK_TAIL_A = [
+  'oo..',
+  '.oo.',
+  '..oo',
+  '..oo',
+  '..dd',
+  '..oo',
+  '..oo',
+  '..dd',
+  '..oo',
+  '..oo',
+  '.oo.'
+]
+const SULK_TAIL_B = ['...o', '..oo', ...SULK_TAIL_A.slice(2)]
 
 const WALK_BODY = [
   '.oodoodoodoodoo.',
@@ -86,7 +130,26 @@ const WALK_TAIL_B = [
   '....ooo.',
   '.....ooo'
 ]
-const leg = (fur, paw, lifted) => [...Array(lifted ? 4 : 5).fill(fur + fur), paw + paw]
+const legN = (fur, paw, n) => [...Array(n).fill(fur + fur), paw + paw]
+const leg = (fur, paw, lifted) => legN(fur, paw, lifted ? 4 : 5)
+
+// Crouched low before a pounce, tail twitching.
+const CROUCH_TAIL_A = ['.o......', '.oo.....', '..oooo..', '.....ooo']
+const CROUCH_TAIL_B = ['........', 'oo......', '.ooooo..', '.....ooo']
+// Mid-leap: front legs reaching, back legs kicking, tail streaming behind.
+const POUNCE_TAIL = ['oo.....', '.ooooo.', '....ooo']
+const REACH = (fur, paw) => [
+  fur + fur + '...',
+  '.' + fur + fur + '..',
+  '..' + fur + fur + '.',
+  '...' + paw + paw
+]
+const KICK = (fur, paw) => [
+  '...' + fur + fur,
+  '..' + fur + fur + '.',
+  '.' + fur + fur + '..',
+  paw + paw + '...'
+]
 
 const LOAF = [
   '....oooooooooo....',
@@ -159,11 +222,57 @@ function outline(frame) {
   return out
 }
 
-function sit({ tail = SIT_TAIL_A, head = HEAD } = {}) {
+function sit({ tail = SIT_TAIL_A, head = HEAD, headY = 5 } = {}) {
   const f = blank()
   stamp(f, tail, 22, 18)
   stamp(f, SIT_BODY, 10, 14)
-  stamp(f, head, 11, 5)
+  stamp(f, head, 11, headY)
+  return outline(f)
+}
+
+function sulk(i) {
+  const f = blank()
+  stamp(f, i ? SULK_TAIL_B : SULK_TAIL_A, 21, 11)
+  stamp(f, SIT_BACK, 10, 14)
+  stamp(f, HEAD_BACK, 11, 5)
+  return outline(f)
+}
+
+function crouch(i) {
+  const f = blank()
+  const wiggle = i ? -1 : 0
+  stamp(f, legN('d', 'c', 2), 11 + wiggle, 20)
+  stamp(f, legN('d', 'c', 2), 18, 20)
+  stamp(f, i ? CROUCH_TAIL_B : CROUCH_TAIL_A, 0 + wiggle + 1, 12)
+  stamp(f, WALK_BODY, 7 + wiggle, 14)
+  stamp(f, legN('o', 'w', 2), 8 + wiggle, 20)
+  stamp(f, legN('o', 'w', 2), 21, 20)
+  stamp(f, HEAD_LOOK, 20, 10)
+  return outline(f)
+}
+
+function pounce() {
+  const f = blank()
+  stamp(f, KICK('d', 'c'), 5, 13)
+  stamp(f, REACH('d', 'c'), 19, 14)
+  stamp(f, POUNCE_TAIL, 0, 6)
+  stamp(f, WALK_BODY, 6, 8)
+  stamp(f, KICK('o', 'w'), 3, 14)
+  stamp(f, REACH('o', 'w'), 21, 13)
+  stamp(f, HEAD_LOOK, 20, 3)
+  return outline(f)
+}
+
+/** Standing side-on; `head` and `headAt` change for rubbing and eating. */
+function stand({ head = HEAD, headAt = [19, 5], lean = 0, tail = WALK_TAIL_A } = {}) {
+  const f = blank()
+  stamp(f, leg('d', 'c', false), 11, 17)
+  stamp(f, leg('d', 'c', false), 17, 17)
+  stamp(f, tail, 1, 2)
+  stamp(f, WALK_BODY, 7 + lean, 11)
+  stamp(f, leg('o', 'w', false), 8, 17)
+  stamp(f, leg('o', 'w', false), 20, 17)
+  stamp(f, head, headAt[0], headAt[1])
   return outline(f)
 }
 
@@ -234,10 +343,18 @@ function dangle(falling) {
 
 // Rows of the sheet. Keep in step with pets/cat/config.json.
 const SHEET = [
-  [sit(), sit({ tail: SIT_TAIL_B }), sit({ head: HEAD_BLINK })],
+  [sit(), sit({ tail: SIT_TAIL_B }), sit({ head: HEAD_BLINK }), sit({ head: HEAD_LOOK })],
   [walk(0), walk(1), walk(2), walk(3)],
   [sleep(false), sleep(true)],
-  [dangle(false), dangle(true)]
+  [dangle(false), dangle(true)],
+  [sit({ head: HEAD_HAPPY }), sit({ head: HEAD_HAPPY, tail: SIT_TAIL_B, headY: 6 })],
+  [crouch(0), crouch(1), pounce()],
+  [
+    stand({ head: HEAD_HAPPY, headAt: [19, 5] }),
+    stand({ head: HEAD_HAPPY, headAt: [20, 6], lean: 1, tail: WALK_TAIL_B })
+  ],
+  [stand({ head: HEAD_BLINK, headAt: [20, 12] }), stand({ head: HEAD_BLINK, headAt: [20, 13] })],
+  [sulk(0), sulk(1)]
 ]
 
 // ---------- PNG ----------

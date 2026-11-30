@@ -4,19 +4,30 @@ interface Sample extends Point {
   t: number
 }
 
+export interface CursorTick {
+  p: Point
+  /** Screen pixels per second. */
+  speed: number
+  /** How long since it last moved, in ms. */
+  stillMs: number
+}
+
 /**
  * Watches the mouse cursor (JM) across every screen. Electron has no global mouse-move event,
  * so it polls about 60 times a second, which is cheap.
  */
 export class CursorWatcher {
   private samples: Sample[] = []
+  private movedAt: number
   private handle: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly read: () => Point,
-    private readonly onMove: (p: Point) => void,
+    private readonly on: { move?: (p: Point) => void; tick?: (info: CursorTick) => void },
     private readonly now: () => number = Date.now
-  ) {}
+  ) {
+    this.movedAt = now()
+  }
 
   start(intervalMs = 16): void {
     this.stop()
@@ -31,10 +42,18 @@ export class CursorWatcher {
 
   tick(): void {
     const p = this.read()
+    const t = this.now()
     const last = this.samples[this.samples.length - 1]
-    this.samples.push({ x: p.x, y: p.y, t: this.now() })
+    this.samples.push({ x: p.x, y: p.y, t })
     if (this.samples.length > 12) this.samples.shift()
-    if (!last || last.x !== p.x || last.y !== p.y) this.onMove(p)
+    if (!last || last.x !== p.x || last.y !== p.y) {
+      this.movedAt = t
+      this.on.move?.(p)
+    }
+    if (this.on.tick) {
+      const v = this.velocity()
+      this.on.tick({ p, speed: Math.hypot(v.x, v.y), stillMs: t - this.movedAt })
+    }
   }
 
   last(): Point {

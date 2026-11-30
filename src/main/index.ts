@@ -7,7 +7,8 @@ import { World, type Screen } from './body/world'
 import { CursorWatcher } from './cursor'
 import { Overlays } from './overlays'
 import { loadPet } from './pets'
-import { buildMenu, createTray, type TrayActions } from './tray'
+import { loadStats, saveStats } from './save'
+import { buildMenu, createTray, updateTooltip, type TrayActions } from './tray'
 
 // Only one cat at a time: a second launch just quits.
 if (!app.requestSingleInstanceLock()) app.quit()
@@ -39,11 +40,14 @@ function start(): void {
   })
   overlays.build(screen.getAllDisplays())
 
-  const cursor = new CursorWatcher(
-    () => screen.getCursorScreenPoint(),
-    (p) => overlays.broadcast('cursor', p)
-  )
+  // The cursor is JM: the overlays draw from it and the cat reacts to it every tick.
+  const cursor = new CursorWatcher(() => screen.getCursorScreenPoint(), {
+    move: (p) => overlays.broadcast('cursor', p),
+    tick: (info) => cat.react(info)
+  })
 
+  // Stats survive restarts; time away makes the cat hungrier and rested.
+  const savePath = join(app.getPath('userData'), 'save.json')
   const cat = new Cat({
     pet: pet.config,
     world,
@@ -52,12 +56,25 @@ function start(): void {
     cursor: () => cursor.last(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-    emit: (state) => overlays.broadcast('cat:state', state)
+    emit: (state) => overlays.broadcast('cat:state', state),
+    stats: loadStats(savePath, Date.now())
   })
+  const save = (): void => {
+    try {
+      saveStats(savePath, cat.getStats(), Date.now())
+    } catch (err) {
+      console.error('Could not save the cat', err)
+    }
+  }
 
   const actions: TrayActions = {
     petName: () => pet.config.name,
-    isHidden: () => cat.current.hidden,
+    status: () => ({
+      mood: cat.mood(),
+      stats: cat.getStats(),
+      laser: cat.current.laser,
+      hidden: cat.current.hidden
+    }),
     command: (c) => cat.command(c),
     setHidden: (hidden) => {
       cat.setHidden(hidden)
@@ -66,7 +83,11 @@ function start(): void {
     openDevTools: is.dev ? () => overlays.openDevTools() : undefined,
     quit: () => app.quit()
   }
-  createTray(trayIcon, actions)
+  const tray = createTray(trayIcon, actions)
+  const minute = setInterval(() => {
+    save()
+    updateTooltip(tray, actions)
+  }, 60_000)
 
   ipcMain.handle('overlay:bounds', (e) => overlays.boundsFor(e.sender))
   ipcMain.handle('pet:load', () => pet)
@@ -77,6 +98,10 @@ function start(): void {
   ipcMain.on('cat:grab', () => cat.grab())
   ipcMain.on('cat:release', () => cat.release(cursor.velocity()))
   ipcMain.on('cat:click', () => cat.click())
+  ipcMain.on('cat:stroke', (_, distance: number) => {
+    if (typeof distance === 'number' && Number.isFinite(distance))
+      cat.stroke(Math.min(Math.max(distance, 0), 2000))
+  })
   ipcMain.on('menu:show', (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (win) buildMenu(actions).popup({ window: win })
@@ -106,7 +131,9 @@ function start(): void {
   cat.start()
 
   app.on('before-quit', () => {
+    clearInterval(minute)
     cursor.stop()
+    save()
     overlays.closeAll()
   })
 }
