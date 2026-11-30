@@ -1,0 +1,22 @@
+{
+  "id": "cat",
+  "species": "cat",
+  "name": "Mingming",
+  "frameWidth": 32,
+  "frameHeight": 24,
+  "scale": 3,
+  "facing": "right",
+  "anchor": [0.5, 1],
+  "speed": { "walk": 42, "run": 150 },
+  "personality": "A curious orange tabby who wants attention but pretends not to.",
+  "sheet": "sprites.png",
+  "animations": {
+    "sit": { "row": 0, "frames": 2, "fps": 0.8 },
+    "blink": { "row": 0, "start": 2, "frames": 1, "fps": 1 },
+    "walk": { "row": 1, "frames": 4, "fps": 7 },
+    "run": { "row": 1, "frames": 4, "fps": 16 },
+    "sleep": { "row": 2, "frames": 2, "fps": 0.6 },
+    "dangle": { "row": 3, "frames": 1, "fps": 1, "anchor": [0.5, 0.12] },
+    "fall": { "row": 3, "start": 1, "frames": 1, "fps": 1 }
+  }
+}
