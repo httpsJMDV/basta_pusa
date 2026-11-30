@@ -1,20 +1,48 @@
-import { app, BrowserWindow, ipcMain, screen } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  powerMonitor,
+  screen,
+  shell,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent
+} from 'electron'
 import { join } from 'node:path'
 import { electronApp, is } from '@electron-toolkit/utils'
 import trayIcon from '../../resources/tray.png?asset'
+import appIcon from '../../resources/icon.png?asset'
+import type { DiaryInfo, MeetResult, PetProfile, SetupInfo, SoulCard } from '../shared/types'
+import { profileProblems } from '../shared/petOptions'
+import { AppWindow } from './appWindow'
 import { Cat } from './body/cat'
 import { World, type Screen } from './body/world'
 import { CursorWatcher } from './cursor'
+import { readEnvFile } from './env'
 import { Overlays } from './overlays'
+import { activeProgram, friendlyAppName } from './pc/activeApp'
 import { loadPet } from './pets'
 import { loadStats, saveStats } from './save'
+import { Settings, loadJournal, loadMemory, saveJournal, saveMemory } from './settings'
+import { AllPoolsBusy, DEFAULT_MODELS, Groq, GroqError, type Models } from './soul/groq'
+import { Journal } from './soul/journal'
+import { extractJson } from './soul/plan'
+import { DEFAULT_PROFILE, cardFromAi, fallbackCard, sanitizeProfile } from './soul/profile'
+import { cardMessages, journalMessages } from './soul/prompt'
+import { Soul } from './soul/soul'
+import { CHATTY } from './soul/speech'
 import { buildMenu, createTray, updateTooltip, type TrayActions } from './tray'
+
+// Developer only: PUSA_USER_DATA runs a separate cat from a throwaway folder (tests, screenshots).
+if (is.dev && process.env.PUSA_USER_DATA) app.setPath('userData', process.env.PUSA_USER_DATA)
 
 // Only one cat at a time: a second launch just quits.
 if (!app.requestSingleInstanceLock()) app.quit()
 else app.whenReady().then(start)
 
-// Overlays get closed and rebuilt when monitors change; that must not quit the app.
+// The cat lives in the tray: closing every window (or the overlays being rebuilt when monitors
+// change) must not quit the app. Only Quit in the menu does.
 app.on('window-all-closed', () => {})
 
 function readScreens(): Screen[] {
@@ -26,19 +54,64 @@ function readScreens(): Screen[] {
   }))
 }
 
+type Page = 'index' | 'setup' | 'diary'
+
+/** Loads a page of the renderer: the dev server while developing, the built file otherwise. */
+function loadPage(win: BrowserWindow, page: Page, hash = ''): void {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (is.dev && devUrl)
+    void win.loadURL(page === 'index' ? devUrl : `${devUrl}/${page}.html${hash}`)
+  else void win.loadFile(join(__dirname, `../renderer/${page}.html`))
+}
+
+/** A Groq key looks like gsk_ followed by letters and digits. */
+function looksLikeKey(k: string): boolean {
+  return /^gsk_[A-Za-z0-9]{20,200}$/.test(k)
+}
+
+function friendlyError(err: unknown): string {
+  if (err instanceof AllPoolsBusy)
+    return 'Both keys are resting after too many requests. Wait a minute and try again.'
+  if (err instanceof GroqError) {
+    if (err.status === 401 || err.status === 403)
+      return 'Groq says a key is not valid. Check it on console.groq.com.'
+    if (err.status === 429)
+      return 'Groq is busy right now (rate limit). Wait a minute and try again.'
+    return `Groq had a problem (${err.status}). Try again in a moment.`
+  }
+  return "Couldn't reach Groq. Check your internet connection and try again."
+}
+
 function start(): void {
   electronApp.setAppUserModelId('com.basta.pusa')
 
+  const userData = app.getPath('userData')
+  const preload = join(__dirname, '../preload/index.js')
   const pet = loadPet('cat')
+  const settings = new Settings(join(userData, 'settings.json'))
+  const memoryPath = join(userData, 'soul.json')
+  const journalPath = join(userData, 'journal.json')
+  // The .env file is only read while developing; the installed app asks in the setup window.
+  const env = app.isPackaged ? {} : readEnvFile(join(app.getAppPath(), '.env'))
+
+  const profile = (): PetProfile => settings.profile ?? DEFAULT_PROFILE
+  const card = (): SoulCard => settings.card ?? fallbackCard(profile())
+
+  const models: Models = {
+    think: env.MODEL_THINK || DEFAULT_MODELS.think,
+    talk: env.MODEL_TALK || DEFAULT_MODELS.talk,
+    spare: env.MODEL_SPARE || DEFAULT_MODELS.spare
+  }
+  const groqKeys = (): string[] =>
+    [
+      settings.key('key1') ?? env.GROQ_API_KEY_1 ?? '',
+      settings.key('key2') ?? env.GROQ_API_KEY_2 ?? ''
+    ].filter((k) => k.trim() !== '')
+  let groq = new Groq(groqKeys(), models)
+
   const world = new World()
   world.setScreens(readScreens(), screen.getPrimaryDisplay().id)
-
-  const overlays = new Overlays(join(__dirname, '../preload/index.js'), (win) => {
-    if (is.dev && process.env['ELECTRON_RENDERER_URL'])
-      win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-    else win.loadFile(join(__dirname, '../renderer/index.html'))
-  })
-  overlays.build(screen.getAllDisplays())
+  const overlays = new Overlays(preload, (win) => loadPage(win, 'index'))
 
   // The cursor is JM: the overlays draw from it and the cat reacts to it every tick.
   const cursor = new CursorWatcher(() => screen.getCursorScreenPoint(), {
@@ -46,8 +119,17 @@ function start(): void {
     tick: (info) => cat.react(info)
   })
 
+  // The diary: a small log of every day, and an entry in the cat's own words every 3 days.
+  const journal = new Journal(loadJournal(journalPath), (data) => {
+    try {
+      saveJournal(journalPath, data)
+    } catch (err) {
+      console.error('Could not save the diary', err)
+    }
+  })
+
   // Stats survive restarts; time away makes the cat hungrier and rested.
-  const savePath = join(app.getPath('userData'), 'save.json')
+  const savePath = join(userData, 'save.json')
   const cat = new Cat({
     pet: pet.config,
     world,
@@ -57,18 +139,258 @@ function start(): void {
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
     emit: (state) => overlays.broadcast('cat:state', state),
-    stats: loadStats(savePath, Date.now())
+    stats: loadStats(savePath, Date.now()),
+    chatty: () => CHATTY[profile().annoyance],
+    age: () => profile().age,
+    onEvent: (e) => {
+      soul.note(e)
+      journal.record(e, Date.now())
+    }
   })
+
+  // The mind: thinks every few minutes through Groq and hands the body a plan.
+  const soul = new Soul(
+    {
+      now: Date.now,
+      random: Math.random,
+      ask: (purpose, messages, maxTokens) =>
+        groq.chat(purpose, { messages, json: true, maxTokens }),
+      profile,
+      card,
+      read: () => ({
+        idleMin: powerMonitor.getSystemIdleTime() / 60,
+        app: friendlyAppName(activeProgram()),
+        stats: cat.getStats(),
+        doing: cat.doing()
+      }),
+      onPlan: (plan) => {
+        const now = Date.now()
+        journal.noteMood(now, plan.mood)
+        if (plan.diaryAdd) journal.noteLine(now, plan.diaryAdd)
+        cat.takePlan(plan)
+      },
+      saveMemory: (m) => {
+        try {
+          saveMemory(memoryPath, m)
+        } catch (err) {
+          console.error('Could not save the memory', err)
+        }
+      },
+      setTimer: (fn, ms) => setTimeout(fn, ms),
+      clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+      intervalMin: () => Number(env.THINK_INTERVAL_MIN) || 4,
+      log: (line) => console.log(line)
+    },
+    loadMemory(memoryPath)
+  )
+
   const save = (): void => {
     try {
       saveStats(savePath, cat.getStats(), Date.now())
+      saveMemory(memoryPath, soul.remembered)
+      journal.flush()
     } catch (err) {
       console.error('Could not save the cat', err)
     }
   }
 
+  // ---------- the diary entry, every three days ----------
+
+  let writing = false
+  const writeDiary = async (force = false): Promise<void> => {
+    const now = Date.now()
+    if (writing || !settings.profile || (!force && !journal.isDue(now))) return
+    writing = true
+    try {
+      const { facts } = journal.facts(now)
+      const reply = await groq.chat('talk', {
+        messages: journalMessages(profile(), card(), facts),
+        json: true,
+        maxTokens: 1800
+      })
+      const entry = journal.write(reply, Date.now())
+      console.log(entry ? `[diary] wrote "${entry.title}"` : '[diary] the reply was unusable')
+      if (entry) diary.send('diary:changed')
+    } catch (err) {
+      console.log(`[diary] not this time: ${err instanceof Error ? err.message : err}`)
+    } finally {
+      writing = false
+    }
+  }
+
+  // ---------- starting: straight away, or after "Meet your pet" on the first run ----------
+
+  let started = false
+  let greet = false
+  const begin = (): void => {
+    if (started) return
+    started = true
+    journal.adopt(Date.now())
+    overlays.build(screen.getAllDisplays())
+    cursor.start()
+    cat.start()
+    soul.start(greet ? 20_000 : 6000)
+    if (greet) {
+      greet = false
+      setTimeout(() => cat.say(card().firstSay), 3500)
+    }
+  }
+
+  // Meet your pet. On the first run it cannot be skipped: the answers are the cat's soul, so
+  // closing the window asks first and then quits (it opens again next time).
+  const setup = new AppWindow(
+    { title: 'Meet your pet', width: 980, height: 780, resizable: false },
+    preload,
+    appIcon,
+    // Developer only: PUSA_OPEN=tour walks through every page with sample answers.
+    (win) =>
+      loadPage(win, 'setup', is.dev && process.env.PUSA_OPEN?.includes('tour') ? '#tour' : ''),
+    {
+      confirmClose: (win) => {
+        if (settings.profile) return true // editing: nothing is lost
+        const choice = dialog.showMessageBoxSync(win, {
+          type: 'question',
+          title: 'Leave setup?',
+          message: 'Your cat can’t move in until setup is finished.',
+          detail: 'If you quit now, Pusa closes and setup starts again next time.',
+          buttons: ['Keep going', 'Quit Pusa'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true
+        })
+        if (choice === 1) setImmediate(() => app.quit())
+        return choice === 1
+      }
+    }
+  )
+
+  const diary = new AppWindow(
+    { title: 'Diary', width: 1040, height: 700, minWidth: 820, minHeight: 560, resizable: true },
+    preload,
+    appIcon,
+    (win) => loadPage(win, 'diary')
+  )
+
+  /** Keep the answers and the card; the first diary line is its memory of meeting JM. */
+  const adopt = (p: PetProfile, c: SoulCard): void => {
+    const isNew = !settings.profile || settings.profile.name !== p.name
+    settings.setPet(p, c)
+    const memory = soul.remembered
+    if (memory.diary.length === 0 && c.firstDiary) {
+      const d = new Date()
+      memory.diary.push(
+        `${d.toLocaleString('en-US', { month: 'short' })} ${d.getDate()}: ${c.firstDiary}`
+      )
+      saveMemory(memoryPath, memory)
+    }
+    greet = isNew
+    updateTooltip(tray, actions)
+  }
+
+  const from =
+    (w: AppWindow) =>
+    (e: IpcMainInvokeEvent | IpcMainEvent): boolean =>
+      e.sender.id === w.webContentsId
+  const fromSetup = from(setup)
+  const fromDiary = from(diary)
+
+  /** The answers, cleaned and complete; null when something required is missing. */
+  const completeProfile = (raw: unknown): PetProfile | null => {
+    const p = sanitizeProfile(raw)
+    return Object.keys(profileProblems(p)).length === 0 ? p : null
+  }
+
+  ipcMain.handle('setup:load', (e): SetupInfo | null => {
+    if (!fromSetup(e)) return null
+    return {
+      profile: settings.profile,
+      defaults: DEFAULT_PROFILE,
+      card: settings.card,
+      keys: {
+        key1: settings.hasKey('key1'),
+        key2: settings.hasKey('key2'),
+        fromEnv: Boolean(env.GROQ_API_KEY_1 || env.GROQ_API_KEY_2)
+      }
+    }
+  })
+  ipcMain.handle(
+    'setup:meet',
+    async (e, rawProfile: unknown, rawKeys: unknown): Promise<MeetResult> => {
+      if (!fromSetup(e)) return { ok: false, error: 'Not allowed' }
+      const p = completeProfile(rawProfile)
+      if (!p) return { ok: false, error: 'Some answers are missing. Go back and fill them in.' }
+      const given = (rawKeys ?? {}) as { key1?: unknown; key2?: unknown }
+      const keys = {
+        key1: typeof given.key1 === 'string' ? given.key1.trim() : '',
+        key2: typeof given.key2 === 'string' ? given.key2.trim() : ''
+      }
+      if ((keys.key1 && !looksLikeKey(keys.key1)) || (keys.key2 && !looksLikeKey(keys.key2)))
+        return { ok: false, error: "That doesn't look like a Groq key. They start with gsk_." }
+      try {
+        settings.setKeys(keys)
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Could not save the keys.' }
+      }
+      groq = new Groq(groqKeys(), models)
+      if (!groq.hasKeys) return { ok: false, error: 'Add at least one Groq key first.' }
+      try {
+        const reply = await groq.chat('talk', {
+          messages: cardMessages(p),
+          json: true,
+          maxTokens: 1200
+        })
+        const c = cardFromAi(extractJson(reply), p)
+        adopt(p, c)
+        return { ok: true, card: c }
+      } catch (err) {
+        console.error('[setup] soul card failed', err)
+        return { ok: false, error: friendlyError(err) }
+      }
+    }
+  )
+  ipcMain.handle('setup:basic-card', (e, rawProfile: unknown): SoulCard | null => {
+    if (!fromSetup(e)) return null
+    const p = completeProfile(rawProfile)
+    if (!p) return null
+    const c = fallbackCard(p)
+    adopt(p, c)
+    return c
+  })
+  ipcMain.handle('setup:keep', (e, rawProfile: unknown): SoulCard | null => {
+    if (!fromSetup(e) || !settings.card) return null
+    const p = completeProfile(rawProfile)
+    if (!p) return null
+    const c = settings.card
+    adopt(p, c)
+    return c
+  })
+  ipcMain.on('setup:done', (e) => {
+    if (!fromSetup(e) || !settings.profile) return
+    setup.close() // the window goes; Pusa carries on in the tray
+    if (!started) begin()
+    else if (greet) {
+      greet = false
+      cat.say(card().firstSay)
+    }
+  })
+  ipcMain.on('setup:open-groq', (e) => {
+    if (fromSetup(e)) void shell.openExternal('https://console.groq.com/keys')
+  })
+
+  ipcMain.handle('diary:load', (e): DiaryInfo | null => {
+    if (!fromDiary(e)) return null
+    return {
+      name: profile().name,
+      entries: journal.entries(),
+      adoptedAt: journal.snapshot.adoptedAt,
+      nextAt: journal.nextAt()
+    }
+  })
+
+  // ---------- tray and the overlays' requests ----------
+
   const actions: TrayActions = {
-    petName: () => pet.config.name,
+    petName: () => profile().name,
     status: () => ({
       mood: cat.mood(),
       stats: cat.getStats(),
@@ -79,15 +401,17 @@ function start(): void {
     setHidden: (hidden) => {
       cat.setHidden(hidden)
       overlays.setVisible(!hidden)
+      soul.setPaused(hidden)
     },
+    openSetup: () => setup.open(settings.profile ? 'Pet settings' : 'Meet your pet'),
+    openDiary: () => diary.open(`${profile().name}'s diary`),
+    hasProfile: () => settings.profile !== null,
+    thinkNow: is.dev ? () => void soul.thinkNow() : undefined,
+    writeDiaryNow: is.dev ? () => void writeDiary(true) : undefined,
     openDevTools: is.dev ? () => overlays.openDevTools() : undefined,
     quit: () => app.quit()
   }
   const tray = createTray(trayIcon, actions)
-  const minute = setInterval(() => {
-    save()
-    updateTooltip(tray, actions)
-  }, 60_000)
 
   ipcMain.handle('overlay:bounds', (e) => overlays.boundsFor(e.sender))
   ipcMain.handle('pet:load', () => pet)
@@ -107,6 +431,28 @@ function start(): void {
     if (win) buildMenu(actions).popup({ window: win })
   })
 
+  // ---------- the PC around it ----------
+
+  const minute = setInterval(() => {
+    // The diary counts JM's active minutes and which app had them (by name only).
+    if (started) {
+      const idleMin = powerMonitor.getSystemIdleTime() / 60
+      journal.sampleMinute(Date.now(), friendlyAppName(activeProgram()), idleMin)
+    }
+    save()
+    updateTooltip(tray, actions)
+  }, 60_000)
+  const diaryCheck = setInterval(() => void writeDiary(), 30 * 60_000)
+  setTimeout(() => void writeDiary(), 2 * 60_000)
+  // JM coming back after a break, or ignoring the cat, wakes the soul early.
+  const watchIdle = setInterval(() => soul.observe(powerMonitor.getSystemIdleTime() / 60), 30_000)
+  // No thinking while the PC is locked or asleep: nobody is there to see it.
+  const awake = (on: boolean): void => soul.setPaused(!on || cat.current.hidden || !started)
+  powerMonitor.on('lock-screen', () => awake(false))
+  powerMonitor.on('suspend', () => awake(false))
+  powerMonitor.on('unlock-screen', () => awake(true))
+  powerMonitor.on('resume', () => awake(true))
+
   // Monitors plugged in or out, scaling changed, taskbar moved.
   let layout = JSON.stringify(readScreens().map((s) => s.bounds))
   let pending: ReturnType<typeof setTimeout> | null = null
@@ -116,10 +462,8 @@ function start(): void {
       const screens = readScreens()
       world.setScreens(screens, screen.getPrimaryDisplay().id)
       const next = JSON.stringify(screens.map((s) => s.bounds))
-      if (next !== layout) {
-        layout = next
-        overlays.build(screen.getAllDisplays())
-      }
+      if (next !== layout && started) overlays.build(screen.getAllDisplays())
+      layout = next
       cat.screensChanged()
     }, 400)
   }
@@ -127,13 +471,23 @@ function start(): void {
   screen.on('display-removed', screensChanged)
   screen.on('display-metrics-changed', screensChanged)
 
-  cursor.start()
-  cat.start()
+  // First run: meet the pet before it moves in. After that it just walks in.
+  if (settings.profile) begin()
+  else setup.open()
+  // Developer shortcut: PUSA_OPEN=setup,diary opens those windows at start.
+  if (is.dev) {
+    const open = (process.env.PUSA_OPEN ?? '').split(',')
+    if (open.includes('setup') && settings.profile) actions.openSetup()
+    if (open.includes('diary')) actions.openDiary()
+  }
 
   app.on('before-quit', () => {
     clearInterval(minute)
+    clearInterval(diaryCheck)
+    clearInterval(watchIdle)
     cursor.stop()
     save()
+    journal.flush(true)
     overlays.closeAll()
   })
 }

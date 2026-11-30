@@ -120,6 +120,8 @@ export interface CatState {
   bowl: Bowl | null
   /** Laser play: a red dot is drawn at the cursor and the cat chases it. */
   laser: boolean
+  /** A speech bubble: cat sounds only, shown until `until` (Date.now() ms). */
+  say: { text: string; until: number } | null
   /** Goes up by one on every change. */
   seq: number
 }
@@ -131,7 +133,130 @@ export interface Stats {
   affection: number
 }
 
-export type Mood = 'happy' | 'clingy' | 'playful' | 'sleepy' | 'hungry' | 'sulky' | 'content'
+export const MOODS = [
+  'happy',
+  'clingy',
+  'playful',
+  'sleepy',
+  'hungry',
+  'sulky',
+  'content',
+  'bored',
+  'curious',
+  'grumpy'
+] as const
+export type Mood = (typeof MOODS)[number]
+
+// ---------- Meet your pet (first-run setup) ----------
+
+export type Gender = 'boy' | 'girl' | 'secret'
+export type Age = 'kitten' | 'adult' | 'senior'
+export type Annoyance = 'mild' | 'medium' | 'chaos'
+
+/** JM's answers in the setup window. Every list needs at least one pick. */
+export interface PetProfile {
+  name: string
+  gender: Gender
+  age: Age
+  species: 'cat'
+  /** Picked from the trait chips. */
+  traits: string[]
+  /** In JM's own words. */
+  description: string
+  likes: string[]
+  dislikes: string[]
+  /** What the pet calls JM. */
+  callsMe: string
+  /** What JM mostly does on the PC. */
+  activities: string[]
+  /** When JM is usually on. */
+  schedule: string[]
+  /** Why JM wants a pet, picked from chips. */
+  reasons: string[]
+  /** Anything else (optional). */
+  reasonNote: string
+  annoyance: Annoyance
+}
+
+/** Who the pet is, written by the AI from the profile once, then kept. */
+export interface SoulCard {
+  personality: string
+  quirks: string[]
+  likes: string[]
+  dislikes: string[]
+  /** How its meows sound, so the soul stays in character. */
+  voice: string
+  firstSay: string
+  firstDiary: string
+}
+
+export interface SetupInfo {
+  profile: PetProfile | null
+  defaults: PetProfile
+  card: SoulCard | null
+  /** Which keys are saved (never the keys themselves). */
+  keys: { key1: boolean; key2: boolean; fromEnv: boolean }
+}
+
+export type MeetResult = { ok: true; card: SoulCard } | { ok: false; error: string }
+
+/** What the preload script exposes to the setup window as `window.pusaSetup`. */
+export interface SetupApi {
+  load(): Promise<SetupInfo>
+  /** Saves the answers (and any new keys), then has the AI write the soul card. */
+  meet(profile: PetProfile, keys: { key1?: string; key2?: string }): Promise<MeetResult>
+  /** Only after the AI failed: saves the answers with a basic card made without the AI. */
+  basicCard(profile: PetProfile): Promise<SoulCard>
+  /** Saves new answers but keeps the personality it already has (null if it has none). */
+  keep(profile: PetProfile): Promise<SoulCard | null>
+  done(): void
+  openGroq(): void
+}
+
+// ---------- The diary: one entry the cat writes every three days ----------
+
+/** What happened over the days an entry covers, shown under it. */
+export interface DiaryStats {
+  pets: number
+  feeds: number
+  treats: number
+  tosses: number
+  catches: number
+  laserGames: number
+  activeHours: number
+  lateNightHours: number
+  /** JM's most used apps, most first, with hours. */
+  topApps: { app: string; hours: number }[]
+  topMood: Mood | null
+}
+
+export interface DiaryEntry {
+  id: string
+  /** Date.now() ms: the days it covers. */
+  from: number
+  to: number
+  writtenAt: number
+  title: string
+  /** One paragraph in the cat's own voice, cat sounds and all. */
+  text: string
+  mood: Mood
+  stats: DiaryStats
+}
+
+export interface DiaryInfo {
+  name: string
+  /** Newest first. */
+  entries: DiaryEntry[]
+  adoptedAt: number | null
+  /** When the next entry is due. */
+  nextAt: number | null
+}
+
+/** What the preload script exposes to the diary window as `window.pusaDiary`. */
+export interface DiaryApi {
+  load(): Promise<DiaryInfo>
+  onChange(cb: () => void): () => void
+}
 
 /** What the preload script exposes to the overlay as `window.pusa`. */
 export interface PusaApi {

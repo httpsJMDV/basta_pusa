@@ -1,4 +1,5 @@
 import type {
+  Age,
   AnimName,
   Bowl,
   CatState,
@@ -10,8 +11,23 @@ import type {
 } from '../../shared/types'
 import { GRAVITY, fallSeconds, positionAt } from '../../shared/motion'
 import { anchorOf, mouthReach, pixelScale } from '../../shared/pet'
+import type { PlanStep } from '../soul/plan'
+import { CHATTY, bubbleMs, meowFor, meowForMood, type Moment } from '../soul/speech'
 import { START_STATS, change, drift, moodOf, type Activity } from './stats'
 import type { Screen, World } from './world'
+
+/** Things that happen to the cat that its soul should hear about. */
+export type CatEvent =
+  | 'petted'
+  | 'fed'
+  | 'treat'
+  | 'tossed'
+  | 'picked_up'
+  | 'woken'
+  | 'caught'
+  | 'rubbed'
+  | 'laser'
+  | 'forgave'
 
 /** Everything the cat needs from outside, so tests can drive it with a fake clock. */
 export interface CatDeps {
@@ -25,7 +41,29 @@ export interface CatDeps {
   emit(state: CatState): void
   /** Saved stats to start from; a new cat when left out. */
   stats?: Stats
+  /** How often it meows on its own (from the setup's "how annoying"). */
+  chatty?(): { chance: number; gapMs: number }
+  onEvent?(e: CatEvent): void
+  /** Kittens play more, seniors nap more. */
+  age?(): Age
 }
+
+/** How age bends the cat's own choices: [walk, run, sleep]. */
+const AGE_LEAN: Record<Age, [number, number, number]> = {
+  kitten: [1.2, 2.2, 0.7],
+  adult: [1, 1, 1],
+  senior: [0.7, 0.3, 2]
+}
+
+/** What the soul hands the body: a mood, a few steps, and something to say. */
+export interface BodyPlan {
+  mood: Mood
+  steps: PlanStep[]
+  say: string
+}
+
+/** How long the soul's mood colours the cat's own choices. */
+const SOUL_MOOD_MS = 12 * 60_000
 
 /** What the cursor (JM) is doing, measured about 60 times a second. */
 export interface CursorInfo {
@@ -95,8 +133,9 @@ export const TUNING = {
 } as const
 
 /**
- * The cat's body: where it is, what it is doing, and its quick reflexes to the cursor. For now
- * its bigger choices come from simple odds over its stats; in Phase 3 the AI soul takes over.
+ * The cat's body: where it is, what it is doing, and its quick reflexes to the cursor. Its
+ * bigger choices come from the AI soul's plans (`takePlan`); between plans, and when the soul
+ * is asleep or offline, it picks with simple odds over its stats, coloured by the soul's mood.
  */
 export class Cat {
   private mode: Mode = 'idle'
@@ -117,6 +156,11 @@ export class Cat {
   private facingAt = -Infinity
   private walkTarget: number | null = null
   private retargetAt = 0
+  private plan: PlanStep[] = []
+  private planSay = ''
+  private soulMood: { mood: Mood; until: number } | null = null
+  private saying: { text: string; until: number } | null = null
+  private lastSayAt = -Infinity
 
   constructor(private readonly d: CatDeps) {
     this.stats = d.stats ?? START_STATS
@@ -131,6 +175,7 @@ export class Cat {
       need: null,
       bowl: null,
       laser: false,
+      say: null,
       seq: 0
     }
   }
@@ -143,13 +188,64 @@ export class Cat {
     return this.mode
   }
 
+  /** What it is doing, in words, for the soul's report. */
+  doing(): string {
+    const words: Record<Mode, string> = {
+      idle: 'sitting',
+      walk: 'walking',
+      run: 'running',
+      sleep: 'sleeping',
+      held: 'being carried',
+      fall: 'falling',
+      crouch: 'about to pounce',
+      pounce: 'pouncing',
+      purr: 'purring',
+      rub: 'rubbing against the cursor',
+      eat: 'eating',
+      sulk: 'sulking'
+    }
+    return this.state.laser ? 'playing laser' : words[this.mode]
+  }
+
   getStats(): Stats {
     this.tickStats()
     return this.stats
   }
 
+  /** The soul's mood while it is fresh, otherwise one read from the stats. */
   mood(): Mood {
+    if (this.soulMood && this.soulMood.until > this.d.now()) return this.soulMood.mood
     return moodOf(this.getStats())
+  }
+
+  /**
+   * A plan from the soul. It starts now when the cat is free (sitting, wandering, sulking, or
+   * asleep and the plan is not a nap), otherwise after whatever it is doing.
+   */
+  takePlan(p: BodyPlan): void {
+    this.soulMood = { mood: p.mood, until: this.d.now() + SOUL_MOOD_MS }
+    this.plan = [...p.steps]
+    this.planSay = p.say
+    if (p.say && !p.steps.includes('meow')) this.say(p.say)
+    if (this.state.hidden || this.state.laser) return
+    if (this.mode === 'sleep') {
+      if (this.plan[0] === 'nap') {
+        this.plan.shift() // already napping: carry on
+        return
+      }
+      return this.decide()
+    }
+    if (this.mode === 'idle' || this.mode === 'walk' || this.mode === 'sulk') return this.decide()
+    if (this.mode === 'run' && this.d.now() >= this.followUntil) return this.decide()
+  }
+
+  /** A speech bubble over its head. Cat sounds only; the caller makes sure of that. */
+  say(text: string, ms = bubbleMs(text)): void {
+    if (!text || this.state.hidden) return
+    const now = this.d.now()
+    this.saying = { text, until: now + ms }
+    this.lastSayAt = now
+    this.set(this.state.anim, this.state.motion)
   }
 
   position(): Point {
@@ -170,6 +266,7 @@ export class Cat {
   grab(): void {
     if (this.state.hidden) return
     this.affect({ affection: -0.5 }) // cats put up with being carried
+    this.d.onEvent?.('picked_up')
     this.enter('held')
     this.set('dangle', { kind: 'held' })
   }
@@ -177,7 +274,11 @@ export class Cat {
   /** Let go of the cat. `velocity` is how fast the cursor was moving, so it can be tossed. */
   release(velocity: Point): void {
     if (this.mode !== 'held') return
-    if (Math.hypot(velocity.x, velocity.y) > 1500) this.affect({ affection: -3 }) // too rough
+    if (Math.hypot(velocity.x, velocity.y) > 1500) {
+      this.affect({ affection: -3 }) // too rough
+      this.d.onEvent?.('tossed')
+      this.chirp('tossed', true)
+    }
     const c = this.d.cursor()
     const s = this.d.world.screenAt(c)
     const feet = { x: c.x, y: c.y + this.holdToFeet(s) }
@@ -191,7 +292,9 @@ export class Cat {
     switch (this.mode) {
       case 'sleep':
         this.affect({ affection: -1 }) // woken up, a bit grumpy
-        return this.idle()
+        this.d.onEvent?.('woken')
+        this.idle()
+        return this.chirp('woken', true)
       case 'walk':
       case 'run':
         if (!this.state.laser) this.idle()
@@ -204,6 +307,8 @@ export class Cat {
         if (now - this.petGainAt > 1500) {
           this.petGainAt = now
           this.affect({ affection: 2 })
+          this.d.onEvent?.('petted')
+          this.chirp('petted')
         }
         return this.purr(2500)
     }
@@ -224,7 +329,9 @@ export class Cat {
         if (this.strokeMeter >= TUNING.strokeToForgive) {
           this.strokeMeter = 0
           this.affect({ affection: 8 })
+          this.d.onEvent?.('forgave')
           this.purr(3000)
+          this.chirp('petted', true)
         }
         return
       case 'purr':
@@ -240,7 +347,9 @@ export class Cat {
         if (this.state.laser || this.strokeMeter < TUNING.strokeToPurr) return
         this.petGainAt = now
         this.affect({ affection: 1.5 })
-        return this.purr(2500)
+        this.d.onEvent?.('petted')
+        this.purr(2500)
+        return this.chirp('petted')
     }
   }
 
@@ -347,18 +456,27 @@ export class Cat {
 
   // ---------- its own choices ----------
 
+  /** What next: food in the bowl first, then the soul's plan, then its own odds. */
   private decide(): void {
     if (this.state.laser) return this.idle()
     const s = this.getStats()
     if (this.bowl?.full && s.hunger > 15) return this.goEat()
+    const step = this.plan.shift()
+    if (step) return this.runStep(step)
+
+    // The soul's mood (while fresh) makes fitting choices more likely.
+    const m = this.soulMood && this.soulMood.until > this.d.now() ? this.soulMood.mood : null
+    const lean = (moods: Mood[], w: number, floor = 0): number =>
+      m && moods.includes(m) ? Math.max(w, floor) * 2.5 : w
+    const [walkAge, runAge, sleepAge] = AGE_LEAN[this.d.age?.() ?? 'adult']
     const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep' | 'follow' | 'sulk' | 'beg'>([
-      ['walk', 3],
-      ['run', s.energy > 60 ? 0.6 : 0.2],
-      ['sit', 1.5],
-      ['sleep', s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1],
-      ['follow', s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0],
-      ['sulk', s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0],
-      ['beg', s.hunger > TUNING.hungryAt ? 3 : 0] // goes to JM for food
+      ['walk', lean(['bored', 'curious'], 3) * walkAge],
+      ['run', lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge],
+      ['sit', lean(['content'], 1.5)],
+      ['sleep', lean(['sleepy'], s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1) * sleepAge],
+      ['follow', lean(['clingy'], s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0, 1)],
+      ['sulk', lean(['sulky', 'grumpy'], s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0, 0.6)],
+      ['beg', lean(['hungry'], s.hunger > TUNING.hungryAt ? 3 : 0)] // goes to JM for food
     ])
     switch (choice) {
       case 'walk':
@@ -372,10 +490,58 @@ export class Cat {
       case 'sulk':
         return this.sulk()
       case 'beg':
+        this.chirp('begging')
         return this.comeHere()
       default:
         return this.idle()
     }
+  }
+
+  /** One step of the soul's plan, done with the body's own moves. */
+  private runStep(step: PlanStep): void {
+    const s = this.getStats()
+    switch (step) {
+      case 'walk_to_cursor':
+        return this.comeHere()
+      case 'wander':
+        return this.wander(false)
+      case 'zoomies':
+        return s.energy > 15 ? this.wander(true) : this.idle()
+      case 'sit':
+        return this.idle(this.rand(4000, 8000))
+      case 'loaf':
+        return this.idle(this.rand(20_000, 40_000))
+      case 'stare':
+        return this.idle(this.rand(8000, 15_000))
+      case 'nap':
+        return this.sleep(this.rand(60_000, 240_000))
+      case 'meow':
+        this.say(this.planSay || meowForMood(this.mood(), this.d.random))
+        this.planSay = ''
+        return this.idle(this.rand(2500, 4000))
+      case 'rub_cursor': {
+        const c = this.cursorInfo.p
+        const here = this.d.world.screenAt(this.position())
+        if (this.d.world.screenAt(c).id !== here.id) return this.comeHere()
+        return this.rubAgainst(c, here)
+      }
+      case 'follow':
+        this.followUntil = this.d.now() + this.rand(...TUNING.followMs)
+        return this.comeHere()
+      case 'sulk':
+        return this.sulk()
+      case 'beg_food':
+        this.chirp('begging', true)
+        return this.comeHere()
+    }
+  }
+
+  /** A meow on the spot (no AI), as often as the "how annoying" setting allows. */
+  private chirp(moment: Moment, always = false): void {
+    const c = this.d.chatty?.() ?? CHATTY.medium
+    const now = this.d.now()
+    if (!always && (now - this.lastSayAt < c.gapMs || this.d.random() > c.chance)) return
+    this.say(meowFor(moment, this.d.random))
   }
 
   private idle(ms = this.rand(3000, 9000), p: Point = this.position()): void {
@@ -532,7 +698,9 @@ export class Cat {
       Math.abs(c.x - at.x) < 80 && this.d.world.floorY(s) - c.y < this.bodyHeight(s) * 2.5
     if (caught) {
       this.affect({ affection: 1 })
-      return this.purr(1200, at) // got it!
+      this.d.onEvent?.('caught')
+      this.purr(1200, at) // got it!
+      return this.chirp('caught')
     }
     this.idle(this.rand(800, 2500), at)
   }
@@ -550,6 +718,7 @@ export class Cat {
   private rub(side: 1 | -1, at: Point): void {
     this.enter('rub')
     this.affect({ affection: 1.5 })
+    this.d.onEvent?.('rubbed')
     this.set('rub', { kind: 'still', x: at.x, y: at.y }, side)
     this.after(this.rand(2500, 4000), () => this.idle())
   }
@@ -583,14 +752,18 @@ export class Cat {
     this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
     this.after(this.rand(5000, 7000), () => {
       this.affect({ hunger: -60, affection: 6 })
+      this.d.onEvent?.('fed')
       if (this.bowl) this.setBowl({ ...this.bowl, full: false }, 15_000)
       this.purr(2000, at)
+      this.chirp('fed', true)
     })
   }
 
   private treat(): void {
     this.affect({ hunger: -15, affection: 4 })
+    this.d.onEvent?.('treat')
     this.purr(2500)
+    this.chirp('fed', true)
   }
 
   private setBowl(bowl: Bowl | null, removeAfterMs?: number): void {
@@ -613,9 +786,11 @@ export class Cat {
     if (this.mode === 'held' || this.mode === 'fall') return
     this.laserUntil = this.d.now() + TUNING.laserMs
     this.state = { ...this.state, laser: true }
+    this.d.onEvent?.('laser')
     if (this.mode === 'pounce' || this.mode === 'crouch')
       this.set(this.state.anim, this.state.motion)
     else this.idle()
+    this.chirp('laser', true)
   }
 
   private stopLaser(): void {
@@ -698,6 +873,7 @@ export class Cat {
 
   private set(anim: AnimName, motion: Motion, facing: 1 | -1 = this.state.facing): void {
     const hungry = this.getStats().hunger > TUNING.hungryAt && this.mode !== 'eat'
+    const talking = this.saying && this.saying.until > this.d.now() ? this.saying : null
     this.state = {
       anim,
       motion,
@@ -706,6 +882,7 @@ export class Cat {
       need: hungry ? 'food' : null,
       bowl: this.bowl ? { ...this.bowl } : null,
       laser: this.state.laser,
+      say: talking ? { ...talking } : null,
       seq: this.state.seq + 1
     }
     this.d.emit(this.state)

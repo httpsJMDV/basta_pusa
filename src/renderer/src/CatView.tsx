@@ -5,7 +5,15 @@ import type { AnimName, CatState, Point, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
 import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
 import type { FrameSet, LoadedPet } from './pet/loadPet'
-import { BowlView, FoodBubble, LaserDot, Particles, heartStyle, zzzStyle } from './effects'
+import {
+  BowlView,
+  FoodBubble,
+  LaserDot,
+  Particles,
+  SpeechBubble,
+  heartStyle,
+  zzzStyle
+} from './effects'
 
 extend({ Container, Sprite })
 
@@ -27,6 +35,7 @@ interface Effects {
   bubble: FoodBubble
   bowl: BowlView
   laser: LaserDot
+  speech: SpeechBubble
 }
 
 /**
@@ -184,7 +193,8 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       zzz: new Particles(front, zzzStyle),
       hearts: new Particles(front, heartStyle),
       bubble: new FoodBubble(front),
-      laser: new LaserDot(front)
+      laser: new LaserDot(front),
+      speech: new SpeechBubble(front)
     }
     const L = live.current
     L.fx = fx
@@ -194,6 +204,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       fx.bubble.destroy()
       fx.bowl.destroy()
       fx.laser.destroy()
+      fx.speech.destroy()
       L.fx = null
     }
   }, [])
@@ -216,6 +227,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         fx.zzz.clear()
         fx.hearts.clear()
         fx.bubble.update(false, 0, 0, scale, t)
+        fx.speech.update(null, 0, 0, t)
         fx.bowl.update(null, bounds, scale)
         fx.laser.update(false, cursorHere)
         setInteractive(false)
@@ -295,15 +307,18 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         fx.hearts.emitFrom(headX, headY - 2 * scale, scale, t)
       fx.zzz.update(t)
       fx.hearts.update(t)
+      // Speech (cat sounds) wins over the "feed me" bubble when both want the same spot.
+      const words = sprite.visible && st.say && now < st.say.until ? st.say.text : null
+      fx.speech.update(words, headX, headY - 3 * scale, t)
       const asking =
-        sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'
+        !words && sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'
       fx.bubble.update(asking, headX, headY - 3 * scale, scale, t)
       fx.bowl.update(st.bowl, bounds, scale)
       fx.laser.update(st.laser, cursorHere)
 
       // Save power: full speed only while something moves on this monitor.
       const moving = isMoving(st.motion, now) || L.pressed !== null || st.laser
-      const effects = fx.zzz.active || fx.hearts.active || fx.bubble.active
+      const effects = fx.zzz.active || fx.hearts.active || fx.bubble.active || fx.speech.active
       ticker.maxFPS = moving ? 60 : !sprite.visible ? 8 : effects ? 30 : 24
     },
     [bounds, frameSet, hit, pet, scale, setInteractive, setPointer]

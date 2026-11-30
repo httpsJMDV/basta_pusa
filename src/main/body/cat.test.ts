@@ -385,3 +385,76 @@ describe('Cat food and play', () => {
     expect(cat.current.laser).toBe(false)
   })
 })
+
+describe('Cat and its soul', () => {
+  it('follows a plan step by step, then goes back to its own choices', () => {
+    settle()
+    move({ x: 1200, y: 900 })
+    cat.takePlan({ mood: 'clingy', steps: ['walk_to_cursor', 'meow', 'loaf'], say: 'mrrp?' })
+    expect(cat.mood()).toBe('clingy')
+    expect(['walk', 'run']).toContain(cat.current.anim)
+    clock.advance(25_000)
+    expect(Math.abs(cat.position().x - 1200)).toBeLessThanOrEqual(40)
+    expect(states.some((s) => s.say?.text === 'mrrp?')).toBe(true) // said the soul's line
+    expect(cat.current.anim).toBe('sit') // loafing
+  })
+
+  it('says the line straight away when the plan has no meow step', () => {
+    settle()
+    cat.takePlan({ mood: 'happy', steps: ['sit'], say: 'prrr~' })
+    expect(cat.current.say?.text).toBe('prrr~')
+    expect(cat.current.say!.until).toBeGreaterThan(clock.now())
+    clock.advance(10_000)
+    expect(cat.current.say).toBeNull()
+  })
+
+  it('keeps napping when the soul says nap, and wakes when it wants something else', () => {
+    settle()
+    cat.command('sleep')
+    cat.takePlan({ mood: 'sleepy', steps: ['nap'], say: '' })
+    expect(cat.current.anim).toBe('sleep')
+    cat.takePlan({ mood: 'playful', steps: ['zoomies'], say: '' })
+    expect(cat.current.anim).toBe('run')
+  })
+
+  it('finishes what it is doing before starting the plan', () => {
+    settle()
+    cat.command('feed')
+    clock.advance(2000)
+    expect(cat.current.anim).toBe('eat')
+    cat.takePlan({ mood: 'happy', steps: ['wander'], say: '' })
+    expect(cat.current.anim).toBe('eat')
+  })
+
+  it('tells the soul what happens to it, and meows about it on its own', () => {
+    const events: string[] = []
+    cat = new Cat({
+      pet,
+      world,
+      now: clock.now,
+      random: () => 0, // always chatty
+      cursor: () => cursor,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      emit: (s) => states.push(s),
+      onEvent: (e) => events.push(e)
+    })
+    cat.start()
+    clock.advance(20_000)
+    cat.click()
+    expect(events).toContain('petted')
+    expect(cat.current.say?.text).toMatch(/pr|mrrp/)
+    cat.grab()
+    cursor = { x: 900, y: 200 }
+    cat.release({ x: 3000, y: 0 })
+    expect(events).toEqual(['petted', 'picked_up', 'tossed'])
+    expect(cat.current.say?.text).toBe('MRAOW!')
+  })
+
+  it('describes what it is doing for the soul', () => {
+    settle()
+    expect(cat.doing()).toBe('sitting')
+    cat.command('sleep')
+    expect(cat.doing()).toBe('sleeping')
+  })
+})

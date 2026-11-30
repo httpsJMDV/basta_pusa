@@ -1,4 +1,4 @@
-import { Container, Graphics } from 'pixi.js'
+import { Container, Graphics, Text } from 'pixi.js'
 import type { Bowl, Point } from '../../shared/types'
 
 // Little pixel-art extras drawn around the cat, in the same chunky pixels as the cat itself.
@@ -238,4 +238,69 @@ export class LaserDot {
   destroy(): void {
     this.g.destroy()
   }
+}
+
+/** What the cat says: cat sounds in a small speech bubble with a tail, popping in. */
+export class SpeechBubble {
+  private box: Container | null = null
+  private text = ''
+  private shownAt = 0
+
+  constructor(private readonly layer: Container) {}
+
+  update(text: string | null, x: number, y: number, t: number): void {
+    if (!text) {
+      if (this.box) this.box.visible = false
+      this.text = ''
+      return
+    }
+    if (text !== this.text || !this.box) {
+      this.box?.destroy({ children: true })
+      this.box = build(text)
+      this.layer.addChild(this.box)
+      this.text = text
+      this.shownAt = t
+    }
+    const pop = Math.min(1, (t - this.shownAt) / 160)
+    this.box.visible = true
+    this.box.scale.set(0.5 + 0.5 * easeOut(pop))
+    this.box.position.set(Math.round(x), Math.round(y + Math.sin(t / 420) * 1.5))
+  }
+
+  get active(): boolean {
+    return this.box?.visible ?? false
+  }
+
+  destroy(): void {
+    this.box?.destroy({ children: true })
+    this.box = null
+  }
+}
+
+function easeOut(v: number): number {
+  return 1 - (1 - v) * (1 - v)
+}
+
+function build(text: string): Container {
+  const label = new Text({
+    text,
+    style: { fontFamily: 'Segoe UI, sans-serif', fontSize: 14, fontWeight: '700', fill: INK }
+  })
+  label.resolution = Math.max(2, window.devicePixelRatio)
+  const padX = 9
+  const padY = 4
+  const w = Math.ceil(label.width) + padX * 2
+  const h = Math.ceil(label.height) + padY * 2
+  const tail = 6
+  const g = new Graphics()
+  // Outline drawn as a slightly bigger shape behind, so corners stay crisp like the pixel art.
+  g.roundRect(-2, -2, w + 4, h + 4, 7).fill(INK)
+  g.poly([w / 2 - tail - 1, h, w / 2 + tail + 1, h, w / 2, h + tail + 3]).fill(INK)
+  g.roundRect(0, 0, w, h, 5).fill(CREAM)
+  g.poly([w / 2 - tail + 1, h - 1, w / 2 + tail - 1, h - 1, w / 2, h + tail]).fill(CREAM)
+  label.position.set(padX, padY)
+  const box = new Container()
+  box.addChild(g, label)
+  box.pivot.set(w / 2, h + tail + 3) // the tail's tip sits on the cat's head
+  return box
 }

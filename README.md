@@ -42,14 +42,46 @@ The cursor is JM. The cat reacts to it instantly, with no AI involved:
 - **Menu** shows the mood and stats, and adds Feed (a bowl appears; it walks over and eats),
   Give a treat, and Play laser (a red dot on the cursor for a minute; it chases and pounces).
 
+## What works (Phase 3: the soul)
+
+- **Meet your pet** (first run, or tray → Pet settings…): 11 steps in four sections. Your cat
+  (name, boy/girl/rather not say, age, traits and your own description, loves and hates), You
+  (what it calls you, what you do on the PC and when, why you want a cat), Behavior (how
+  annoying), Mind (Groq keys), then a review. Every answer is required and the main process
+  checks them again. The setup can't be skipped: closing it on the first run asks, then quits.
+  The big model writes the personality card; when the window closes Pusa lives in the tray only.
+- **Diary**: every 3 days the cat writes one paragraph in its own voice (cat sounds in
+  _asterisks_) about what it did and what JM did, from a small daily log: pets, meals, tosses,
+  cursor catches, laser games, active and late-night hours, top apps by name, moods and notes
+  (`%APPDATA%\Pusa\journal.json`). Read it from the tray: Read (name)'s diary.
+- **The soul** thinks every ~4 minutes (sooner after being fed, petted, tossed, woken, or when
+  JM comes back from a break or ignores it for 45 min). It sends a short report (time, the app in
+  front by name only, idle time, stats, recent events, diary) and gets back a mood, a plan of up
+  to 5 steps the body can do, a line to say, a private thought and a diary line.
+- **Speaks cat only**: speech bubbles are checked; human words are swapped for a meow. Reflex
+  meows (petted, tossed, caught the cursor...) are local and free, as often as "how annoying" says.
+- **Diary**: dated lines kept in `%APPDATA%\Pusa\soul.json`, folded into 5 lines by the AI when
+  it grows past 10, so it remembers JM across days.
+- **Two keys, three models**: key 1 then key 2 on `openai/gpt-oss-20b`, then `qwen/qwen3.8-27b`,
+  then `openai/gpt-oss-120b`; a rate-limited pool rests until Groq says. Keys from the setup are
+  encrypted with Windows' own protection (safeStorage); while developing, `.env` also works.
+- No thinking while hidden, locked or asleep. The dev tray has **Think now** and **Write diary
+  now**, and the terminal logs every thought.
+- Developer switches (dev builds only): `PUSA_USER_DATA=<folder>` runs a separate cat from a
+  throwaway folder; `PUSA_OPEN=tour,diary` walks the setup pages with sample answers and opens
+  the diary, for checking the windows without clicking.
+
 ## Folders
 
 ```text
-src/main/          Electron main: overlays, tray, cursor watcher, save file
-src/main/body/     the cat's body: moves, reflexes, stats (no Electron, fully tested)
+src/main/          Electron main: overlays, tray, cursor watcher, save file, settings, setup window
+src/main/body/     the cat's body: moves, reflexes, stats, plan steps (no Electron, fully tested)
+src/main/soul/     the mind: Groq client with failover, prompts, plan parsing, cat-speak, diary
+src/main/pc/       which app is in front (program name only, via koffi)
 src/preload/       the small API the overlay page gets (window.pusa)
-src/renderer/      the overlay page: Pixi draws the cat, effects (zzz, hearts, bubble, bowl,
-                   laser), hit testing and stroke detection
+src/renderer/      the overlay page: Pixi draws the cat, effects (zzz, hearts, bubbles, bowl,
+                   laser), hit testing and stroke detection; setup/ is the Meet your pet window
+                   (React + Tailwind)
 src/shared/        types and motion maths used by both sides
 pets/cat/          config.json + sprites.png (one folder per pet)
 scripts/           make-placeholder-cat.mjs draws the placeholder cat
