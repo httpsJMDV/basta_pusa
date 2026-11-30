@@ -17,6 +17,8 @@ export type AnimName =
   | 'sulk' // back turned
   | 'yawn'
   | 'stretch' // waking up
+  | 'roll' // belly up, the trick
+  | 'dance'
 
 export interface Point {
   x: number
@@ -236,6 +238,8 @@ export interface DiaryStats {
   tosses: number
   catches: number
   laserGames: number
+  /** Times JM talked to the cat (voice or typing). */
+  talks: number
   activeHours: number
   lateNightHours: number
   /** JM's most used apps, most first, with hours. */
@@ -271,6 +275,49 @@ export interface DiaryApi {
   onChange(cb: () => void): () => void
 }
 
+/** JM's preferences, saved in AppData. */
+export interface Prefs {
+  /** Meows and purrs out loud when it talks. */
+  sounds: boolean
+}
+
+// ---------- Talking to the cat (voice or typing) ----------
+
+/** Where a conversation turn is, shown in the talk bar. */
+export type TalkState =
+  | { phase: 'ready' }
+  | { phase: 'listening' }
+  | { phase: 'hearing' } // speech is being turned into text
+  | { phase: 'thinking'; heard: string }
+  | {
+      phase: 'done'
+      heard: string
+      /** What the cat said back (cat sounds), or '' when it only acted. */
+      reply: string
+      /** command: a trick it did; refused: a trick it would not do; chat: the AI answered. */
+      kind: 'command' | 'refused' | 'chat' | 'sleepy'
+    }
+  | { phase: 'error'; message: string }
+
+export interface TalkOpen {
+  mode: 'listen' | 'type'
+  name: string
+  hotkey: string
+}
+
+/** What the preload script exposes to the talk bar as `window.pusaTalk`. */
+export interface TalkApi {
+  onOpen(cb: (o: TalkOpen) => void): () => void
+  onState(cb: (s: TalkState) => void): () => void
+  /** The hotkey was pressed again while listening: stop now and send. */
+  onStop(cb: () => void): () => void
+  sendText(text: string): void
+  sendAudio(audio: Uint8Array, mime: string): void
+  /** Listening ended with nothing worth sending, or the mic failed. */
+  nothing(reason: 'silence' | 'mic-error' | 'cancel'): void
+  close(): void
+}
+
 /** What the preload script exposes to the overlay as `window.pusa`. */
 export interface PusaApi {
   /** This overlay's screen area. */
@@ -287,4 +334,6 @@ export interface PusaApi {
   /** The cursor moved this many pixels across the cat without clicking: petting. */
   stroke(distance: number): void
   showMenu(): void
+  prefs(): Promise<Prefs>
+  onPrefs(cb: (p: Prefs) => void): () => void
 }

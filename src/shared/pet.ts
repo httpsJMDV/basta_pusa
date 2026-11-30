@@ -25,7 +25,9 @@ const FALLBACKS: Record<AnimName, AnimName[]> = {
   eat: ['sit'],
   sulk: ['sit'],
   yawn: ['blink', 'sit'],
-  stretch: ['crouch', 'sit']
+  stretch: ['crouch', 'sit'],
+  roll: ['sleep', 'sit'],
+  dance: ['purr', 'sit']
 }
 
 export function resolveAnim(pet: PetConfig, name: AnimName): { name: AnimName; def: AnimDef } {

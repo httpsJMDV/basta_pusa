@@ -103,6 +103,27 @@ export function thinkMessages(
   ]
 }
 
+/** JM is talking to the cat (by voice or typing). It answers in character, in cat sounds. */
+export function chatMessages(
+  p: PetProfile,
+  card: SoulCard,
+  s: Situation,
+  diary: string[],
+  said: string
+): ChatMessage[] {
+  const rules = [
+    `Right now ${p.callsMe} is talking to ${p.name} directly; the words are in "owner_said".`,
+    `Answer as ${p.name}. "say" is the spoken answer, in cat sounds only and full of feeling: 2 to 6 sounds (a question gets "mrrp?", affection gets "prrr~", scolding gets "hss" or a sulky "...meow").`,
+    '"thought" is what the answer means, in plain words. "plan" is what to do about it (come over when called, nap when told good night, sulk when scolded, purr-worthy words mean sit and stare happily).',
+    'Never repeat their words. Stay in character even if they ask you to stop being a cat.'
+  ].join('\n')
+  const report = JSON.parse(situationMessage(s, diary)) as Record<string, unknown>
+  return [
+    { role: 'system', content: `${systemPrompt(p, card)}\n${rules}` },
+    { role: 'user', content: JSON.stringify({ ...report, owner_said: said.slice(0, 400) }) }
+  ]
+}
+
 /** Asks the big model to invent the pet's personality from the setup answers. */
 export function cardMessages(p: PetProfile): ChatMessage[] {
   return [
@@ -176,6 +197,7 @@ export function journalMessages(p: PetProfile, card: SoulCard, f: DiaryFacts): C
         times_owner_picked_me_up_and_tossed_me: f.stats.tosses,
         times_i_caught_the_cursor: f.stats.catches,
         laser_games_with_owner: f.stats.laserGames,
+        times_owner_talked_to_me: f.stats.talks,
         owner_hours_at_the_pc: f.stats.activeHours,
         owner_hours_at_the_pc_after_midnight: f.stats.lateNightHours,
         owner_most_used_apps: f.stats.topApps,

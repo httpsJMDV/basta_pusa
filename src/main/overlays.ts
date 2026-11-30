@@ -50,7 +50,13 @@ export class Overlays {
       focusable: false,
       alwaysOnTop: true,
       type: 'toolbar', // keeps it out of Alt+Tab
-      webPreferences: { preload: this.preload, sandbox: false, backgroundThrottling: false }
+      webPreferences: {
+        preload: this.preload,
+        sandbox: false,
+        backgroundThrottling: false,
+        // Its meows play without a click first.
+        autoplayPolicy: 'no-user-gesture-required'
+      }
     })
     win.setAlwaysOnTop(true, 'screen-saver')
     win.setIgnoreMouseEvents(true, { forward: true })

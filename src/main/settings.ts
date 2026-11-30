@@ -1,7 +1,7 @@
 import { safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { PetProfile, SoulCard } from '../shared/types'
+import type { PetProfile, Prefs, SoulCard } from '../shared/types'
 import { EMPTY_MEMORY, type SoulMemory } from './soul/soul'
 import { upgradeProfile } from './soul/profile'
 import { journalFrom, type JournalData } from './soul/journal'
@@ -12,6 +12,7 @@ interface SettingsFile {
   card: SoulCard | null
   /** Groq keys, encrypted with Windows' own protection (DPAPI) via Electron's safeStorage. */
   keys: { key1?: string; key2?: string }
+  prefs: Prefs
 }
 
 export type KeySlot = 'key1' | 'key2'
@@ -43,7 +44,8 @@ export class Settings {
       version: 1,
       profile: saved?.profile ? upgradeProfile(saved.profile) : null,
       card: saved?.card ?? null,
-      keys: saved?.keys ?? {}
+      keys: saved?.keys ?? {},
+      prefs: { sounds: saved?.prefs?.sounds !== false }
     }
   }
 
@@ -58,6 +60,15 @@ export class Settings {
   setPet(profile: PetProfile, card: SoulCard): void {
     this.data.profile = profile
     this.data.card = card
+    this.save()
+  }
+
+  get prefs(): Prefs {
+    return this.data.prefs
+  }
+
+  setPrefs(p: Partial<Prefs>): void {
+    this.data.prefs = { ...this.data.prefs, ...p }
     this.save()
   }
 

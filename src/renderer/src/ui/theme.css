@@ -45,6 +45,11 @@ body {
   overflow: hidden;
 }
 
+/* The talk bar floats over the desktop: no paper behind it. */
+.see-through body {
+  background: none;
+}
+
 /* In the base layer, so the button and text styles below (and Tailwind's) always win. */
 @layer base {
   button {

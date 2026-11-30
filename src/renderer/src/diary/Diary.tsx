@@ -168,7 +168,7 @@ function Entry({
   const numbers: [string, string][] = [
     ['Petted', `${s.pets}×`],
     ['Fed', `${s.feeds}×`],
-    ['Treats', `${s.treats}`],
+    ['Talks', `${s.talks ?? 0}`],
     ['Tossed', `${s.tosses}×`],
     ['Cursor catches', `${s.catches}`],
     ['Laser games', `${s.laserGames}`],

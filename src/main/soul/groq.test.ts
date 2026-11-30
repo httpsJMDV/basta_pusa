@@ -4,7 +4,8 @@ import { AllPoolsBusy, Groq, GroqError, GroqOffline, parseDuration, type FetchFn
 const MODELS = {
   think: 'openai/gpt-oss-20b',
   talk: 'openai/gpt-oss-120b',
-  spare: 'qwen/qwen3.8-27b'
+  spare: 'qwen/qwen3.8-27b',
+  hear: 'whisper-large-v3-turbo'
 }
 const REQ = { messages: [{ role: 'user' as const, content: 'hi' }], json: true, maxTokens: 100 }
 
@@ -214,5 +215,55 @@ describe('Groq quota', () => {
     await expect(new Groq(['k1', 'k2'], MODELS, offline).chat('think', REQ)).rejects.toBeInstanceOf(
       GroqOffline
     )
+  })
+})
+
+describe('Groq hearing', () => {
+  it('sends the audio to Whisper as a file and reads back the text', async () => {
+    let seen: { url: string; form: FormData; auth: string } | null = null
+    const f: FetchFn = async (url, init) => {
+      seen = {
+        url,
+        form: init.body as FormData,
+        auth: String((init.headers as Record<string, string>).Authorization)
+      }
+      return new Response(JSON.stringify({ text: ' Mochi, roll over. ' }), { status: 200 })
+    }
+    const text = await new Groq(['k1'], MODELS, f).transcribe(
+      new Uint8Array([1, 2, 3]),
+      'audio/webm',
+      'Mochi'
+    )
+    expect(text).toBe('Mochi, roll over.')
+    expect(seen!.url).toBe('https://api.groq.com/openai/v1/audio/transcriptions')
+    expect(seen!.auth).toBe('Bearer k1')
+    expect(seen!.form.get('model')).toBe('whisper-large-v3-turbo')
+    expect(seen!.form.get('prompt')).toBe('Mochi')
+    const file = seen!.form.get('file') as File
+    expect(file.name).toBe('speech.webm')
+    expect(file.size).toBe(3)
+  })
+
+  it('moves to the other key, then the other Whisper model, when one is used up', async () => {
+    const calls: string[] = []
+    const f: FetchFn = async (_url, init) => {
+      const form = init.body as FormData
+      const key = String((init.headers as Record<string, string>).Authorization).replace(
+        'Bearer ',
+        ''
+      )
+      calls.push(`${key}:${form.get('model')}`)
+      return calls.length < 3
+        ? new Response('{}', { status: 429, headers: { 'retry-after': '60' } })
+        : new Response(JSON.stringify({ text: 'hello' }), { status: 200 })
+    }
+    expect(
+      await new Groq(['k1', 'k2'], MODELS, f).transcribe(new Uint8Array([1]), 'audio/webm')
+    ).toBe('hello')
+    expect(calls).toEqual([
+      'k1:whisper-large-v3-turbo',
+      'k2:whisper-large-v3-turbo',
+      'k1:whisper-large-v3'
+    ])
   })
 })

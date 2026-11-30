@@ -262,3 +262,53 @@ describe('Soul and the quota', () => {
     expect(minds[minds.length - 1]).toEqual(['awake', null])
   })
 })
+
+describe('Soul talking with JM', () => {
+  const ANSWER = JSON.stringify({
+    mood: 'happy',
+    want: 'attention',
+    plan: ['walk_to_cursor', 'sit'],
+    say: 'mrrp? prrr~',
+    thought: 'You noticed me!',
+    diary_add: 'JM asked how my day was.'
+  })
+
+  it('answers with the bigger model, in cat sounds, from what JM said', async () => {
+    answer = async () => ANSWER
+    const plan = await soul.chat('  How was your   day, Mingming? ')
+    expect(plan?.say).toBe('mrrp? prrr~')
+    expect(asked[0].purpose).toBe('talk')
+    const report = JSON.parse(asked[0].messages[1].content)
+    expect(report.owner_said).toBe('How was your day, Mingming?')
+    expect(asked[0].messages[0].content).toContain('talking to Mingming directly')
+    expect(soul.remembered.diary[0]).toContain('JM asked how my day was.')
+  })
+
+  it('remembers being talked to in the next report', async () => {
+    answer = async () => ANSWER
+    soul.heard('good morning') // the talk handler records it, then asks
+    await soul.chat('good morning')
+    answer = async () => REPLY
+    soul.start(1000)
+    await clock.advance(1000)
+    expect(JSON.parse(asked[1].messages[1].content).events).toContain(
+      'JM said to me: "good morning"'
+    )
+  })
+
+  it('stays quiet while the mind sleeps, and survives a failed request', async () => {
+    answer = async () => {
+      throw new AllPoolsBusy(clock.t + 20 * 60_000)
+    }
+    soul.start(1000)
+    await clock.advance(1000) // the mind goes to sleep
+    expect(await soul.chat('hello?')).toBeNull()
+    expect(asked).toHaveLength(1) // no request spent on the chat
+
+    const awake = makeSoul()
+    answer = async () => {
+      throw new Error('boom')
+    }
+    expect(await awake.chat('hello')).toBeNull()
+  })
+})
