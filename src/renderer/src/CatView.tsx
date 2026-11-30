@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { extend, useApplication, useTick } from '@pixi/react'
 import { Container, Sprite, type Ticker } from 'pixi.js'
-import { playSay } from './meowPlayer'
+import { playSay, setPurring } from './meowPlayer'
 import type { AnimName, CatState, Point, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
 import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
@@ -320,8 +320,9 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       const headY = sprite.y + hy * scale
       if (sprite.visible && st.anim === 'sleep')
         fx.zzz.emitFrom(headX + scale * flip, headY, scale, t)
-      if (sprite.visible && (st.anim === 'purr' || st.anim === 'rub'))
-        fx.hearts.emitFrom(headX, headY - 2 * scale, scale, t)
+      const petted = sprite.visible && (st.anim === 'purr' || st.anim === 'rub')
+      if (petted) fx.hearts.emitFrom(headX, headY - 2 * scale, scale, t)
+      setPurring(petted && L.sounds, st.drowsy)
       fx.zzz.update(t)
       fx.hearts.update(t)
       // Speech (cat sounds) wins over the "feed me" bubble when both want the same spot.

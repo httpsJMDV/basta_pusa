@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Application } from '@pixi/react'
 import type { CatState, Rect } from '../../shared/types'
 import { CatView } from './CatView'
+import { loadSounds } from './meowPlayer'
 import { loadPetTextures, type LoadedPet } from './pet/loadPet'
 
 interface Ready {
@@ -23,6 +24,8 @@ export function Overlay(): React.JSX.Element | null {
         window.pusa.catState()
       ])
       const pet = await loadPetTextures(bundle)
+      // Sounds load alongside; until they are ready (or if they fail) the made-up ones play.
+      loadSounds(bundle).catch((err) => console.warn('Could not load the sounds', err))
       if (!cancelled) setReady({ bounds, pet, state })
     })().catch((err) => console.error('Could not load the pet', err))
     return () => {

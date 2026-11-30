@@ -107,6 +107,16 @@ The cursor is JM. The cat reacts to it instantly, with no AI involved:
 - Dev switches: `PUSA_OPEN=talk` opens the bar 9 s after start; `PUSA_USER_DATA=<folder>` runs a
   preview with its own data; `PUSA_QUIT_AFTER=<ms>` makes a preview quit by itself.
 
+## Real cat sounds
+
+`pets/cat/sounds/` holds 26 short recordings of real cats (meows, demanding meows, mews, trills,
+purrs, hisses and two purr loops), all CC0, public domain or CC BY. Sources and cuts are in
+[pets/cat/sounds/CREDITS.md](pets/cat/sounds/CREDITS.md). `config.json` lists them under
+`sounds`, by kind. Each word in a speech bubble plays a random clip of its kind, a little faster
+or slower each time, rising at the end for a question; CAPS picks a demanding meow. Stroking the
+cat plays a soft purr loop (a sleepier one when drowsy). A kind with no clip falls back to the
+made-up Web Audio sound.
+
 ## Folders
 
 ```text

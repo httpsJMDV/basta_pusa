@@ -130,5 +130,30 @@
       "fps": 3,
       "head": [0, -20]
     }
+  },
+  "sounds": {
+    "meow": [
+      "sounds/meow-1.ogg",
+      "sounds/meow-2.ogg",
+      "sounds/meow-3.ogg",
+      "sounds/meow-4.ogg",
+      "sounds/meow-5.ogg",
+      "sounds/meow-6.ogg"
+    ],
+    "loud": [
+      "sounds/loud-1.ogg",
+      "sounds/loud-2.ogg",
+      "sounds/loud-3.ogg",
+      "sounds/loud-4.ogg",
+      "sounds/loud-5.ogg",
+      "sounds/loud-6.ogg",
+      "sounds/loud-7.ogg"
+    ],
+    "mew": ["sounds/mew-1.ogg", "sounds/mew-2.ogg", "sounds/mew-3.ogg", "sounds/mew-4.ogg"],
+    "trill": ["sounds/trill-1.ogg", "sounds/trill-2.ogg"],
+    "purr": ["sounds/purr-1.ogg", "sounds/purr-2.ogg", "sounds/purr-3.ogg"],
+    "hiss": ["sounds/hiss-1.ogg", "sounds/hiss-2.ogg"],
+    "petting": ["sounds/purr-loop.ogg"],
+    "pettingSleepy": ["sounds/purr-loop-sleepy.ogg"]
   }
 }

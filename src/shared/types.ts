@@ -77,12 +77,23 @@ export interface PetConfig {
   personality: string
   sheet: string
   animations: Partial<Record<AnimName, AnimDef>>
+  /** Real recordings, by kind. Each is a list of files in the pet folder; one is picked at random. */
+  sounds?: Partial<Record<SoundSlot, string[]>>
 }
 
-/** What the overlays get when they load a pet: its config and the bytes of each sheet. */
+/**
+ * Kinds of recorded sound. meow/mew/trill/purr/hiss match the words in a speech bubble; loud is
+ * a demanding meow (a word in CAPS); petting is a purr loop while stroked, pettingSleepy the
+ * drowsy one.
+ */
+export type SoundSlot =
+  'meow' | 'loud' | 'mew' | 'trill' | 'purr' | 'hiss' | 'petting' | 'pettingSleepy'
+
+/** What the overlays get when they load a pet: its config and the bytes of each sheet and sound. */
 export interface PetBundle {
   config: PetConfig
   sheets: Record<string, Uint8Array>
+  sounds: Record<string, Uint8Array>
 }
 
 /**
