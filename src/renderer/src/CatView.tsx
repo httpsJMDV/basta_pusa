@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { extend, useApplication, useTick } from '@pixi/react'
-import { Container, Sprite, type Ticker } from 'pixi.js'
+import { Container, Graphics, Sprite, type Ticker } from 'pixi.js'
 import { playSay, setPurring } from './meowPlayer'
 import type { AnimName, CatState, Point, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
+import { subtract } from '../../shared/rects'
 import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
 import type { FrameSet, LoadedPet } from './pet/loadPet'
 import {
@@ -51,6 +52,10 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
   const spriteRef = useRef<Sprite>(null)
   const backRef = useRef<Container>(null)
   const frontRef = useRef<Container>(null)
+  /** The cat and its effects, hidden where windows in front of its window cover it. */
+  const groupRef = useRef<Container>(null)
+  /** Above everything and never hidden: the laser dot follows the cursor. */
+  const topRef = useRef<Container>(null)
 
   // Live values read by the tick. Kept in a ref so updates never cause a React render.
   const live = useRef({
@@ -68,6 +73,9 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     stroke: { last: null as Point | null, total: 0, sentAt: 0 },
     fx: null as Effects | null,
     sounds: true,
+    /** The windows in front last drawn as a mask, so it is only rebuilt when they change. */
+    coverKey: '',
+    coverMask: null as Graphics | null,
     /** The last speech bubble that was played out loud, so each one plays once. */
     heardSay: ''
   })
@@ -85,6 +93,11 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       const sprite = spriteRef.current
       const L = live.current
       if (!sprite || !sprite.visible) return false
+      for (const r of L.state.cover) {
+        const lx = r.x - bounds.x
+        const ly = r.y - bounds.y
+        if (x >= lx && x < lx + r.width && y >= ly && y < ly + r.height) return false
+      }
       const set = frameSet(L.animName)
       const mask = set.masks[currentFrame(set, L.animStart)]
       const u = Math.floor((x - sprite.x) / sprite.scale.x + set.anchor[0] * set.width)
@@ -99,7 +112,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         }
       return false
     },
-    [frameSet]
+    [bounds, frameSet]
   )
 
   const setInteractive = useCallback((on: boolean): void => {
@@ -203,13 +216,22 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       zzz: new Particles(front, zzzStyle),
       hearts: new Particles(front, heartStyle),
       bubble: new FoodBubble(front),
-      laser: new LaserDot(front),
+      laser: new LaserDot(topRef.current!),
       speech: new SpeechBubble(front),
       bed: new BedView(back, front)
     }
     const L = live.current
     L.fx = fx
+    // The mask lives beside the group it masks; it is only drawn into the stencil.
+    const mask = new Graphics()
+    const group = groupRef.current!
+    group.parent?.addChild(mask)
+    L.coverMask = mask
+    L.coverKey = ''
     return () => {
+      group.setMask({ mask: null })
+      mask.destroy()
+      L.coverMask = null
       fx.zzz.clear()
       fx.hearts.clear()
       fx.bubble.destroy()
@@ -246,6 +268,13 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         setInteractive(false)
         ticker.maxFPS = 4
         return
+      }
+
+      // Windows in front of the one it is on hide those parts of it (it is inside its window).
+      const coverKey = st.cover.length > 0 ? JSON.stringify(st.cover) : ''
+      if (coverKey !== L.coverKey) {
+        L.coverKey = coverKey
+        showUncovered(groupRef.current!, L.coverMask, st.cover, bounds)
       }
 
       // Pick the frame. While sitting it blinks now and then.
@@ -354,11 +383,33 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
 
   return (
     <pixiContainer>
-      <pixiContainer ref={backRef} />
-      <pixiSprite ref={spriteRef} />
-      <pixiContainer ref={frontRef} />
+      <pixiContainer ref={groupRef}>
+        <pixiContainer ref={backRef} />
+        <pixiSprite ref={spriteRef} />
+        <pixiContainer ref={frontRef} />
+      </pixiContainer>
+      <pixiContainer ref={topRef} />
     </pixiContainer>
   )
+}
+
+/** Mask the cat's group to this window's area minus the covering windows (none: no mask). */
+function showUncovered(group: Container, mask: Graphics | null, cover: Rect[], bounds: Rect): void {
+  if (!mask) return
+  mask.clear()
+  if (cover.length === 0) {
+    group.setMask({ mask: null })
+    group.visible = true
+    return
+  }
+  const local = cover.map((r) => ({ ...r, x: r.x - bounds.x, y: r.y - bounds.y }))
+  const open = subtract({ x: 0, y: 0, width: bounds.width, height: bounds.height }, local)
+  // Fully covered: nothing to draw at all.
+  group.visible = open.length > 0
+  if (open.length === 0) return
+  for (const r of open) mask.rect(r.x, r.y, r.width, r.height)
+  mask.fill(0xffffff)
+  group.setMask({ mask })
 }
 
 function currentFrame(set: FrameSet, start: number): number {

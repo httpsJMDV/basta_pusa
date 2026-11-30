@@ -15,6 +15,8 @@ export interface TrayActions {
   hotkey: string
   sounds: () => boolean
   setSounds: (on: boolean) => void
+  mischief: () => boolean
+  setMischief: (on: boolean) => void
   hasProfile: () => boolean
   /** Developer only: ask the soul for a plan right now. */
   thinkNow?: () => void
@@ -94,6 +96,12 @@ export function buildMenu(a: TrayActions): Menu {
       type: 'checkbox',
       checked: a.sounds(),
       click: () => a.setSounds(!a.sounds())
+    },
+    {
+      label: 'Mischief (minimize, pause videos)',
+      type: 'checkbox',
+      checked: a.mischief(),
+      click: () => a.setMischief(!a.mischief())
     },
     { label: `Read ${a.petName()}'s diary`, click: a.openDiary, enabled: a.hasProfile() },
     { label: a.hasProfile() ? 'Pet settings…' : 'Meet your pet…', click: a.openSetup }

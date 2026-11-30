@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
@@ -15,15 +16,23 @@ import { join } from 'node:path'
 import { electronApp, is } from '@electron-toolkit/utils'
 import trayIcon from '../../resources/tray.png?asset'
 import appIcon from '../../resources/icon.png?asset'
-import type { DiaryInfo, MeetResult, PetProfile, SetupInfo, SoulCard } from '../shared/types'
+import type { DiaryInfo, MeetResult, PetProfile, Rect, SetupInfo, SoulCard } from '../shared/types'
 import { profileProblems } from '../shared/petOptions'
 import { AppWindow } from './appWindow'
-import { Cat } from './body/cat'
-import { World, type Screen } from './body/world'
+import { Cat, type CursorInfo } from './body/cat'
+import { World, type Ledge, type Screen, type Win } from './body/world'
 import { CursorWatcher } from './cursor'
 import { readEnvFile } from './env'
 import { Overlays } from './overlays'
 import { activeProgram, friendlyAppName } from './pc/activeApp'
+import { SteadyLines, findLines } from './pc/screenLines'
+import {
+  EVERYDAY_APPS,
+  listWindows,
+  minimizeWindow,
+  pressPlayPause,
+  restoreWindow
+} from './pc/windows'
 import { loadPet } from './pets'
 import { loadStats, saveStats } from './save'
 import { Settings, loadJournal, loadMemory, saveJournal, saveMemory } from './settings'
@@ -65,6 +74,9 @@ function readScreens(): Screen[] {
 type Page = 'index' | 'setup' | 'diary' | 'talk'
 
 /** Loads a page of the renderer: the dev server while developing, the built file otherwise. */
+/** Shortest line inside a window worth standing on, in DIPs. */
+const LINE_MIN = 150
+
 function loadPage(win: BrowserWindow, page: Page, hash = ''): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (is.dev && devUrl)
@@ -123,9 +135,13 @@ function start(): void {
   const overlays = new Overlays(preload, (win) => loadPage(win, 'index'))
 
   // The cursor is JM: the overlays draw from it and the cat reacts to it every tick.
+  let cursorInfo: CursorInfo | null = null
   const cursor = new CursorWatcher(() => screen.getCursorScreenPoint(), {
     move: (p) => overlays.broadcast('cursor', p),
-    tick: (info) => cat.react(info)
+    tick: (info) => {
+      cursorInfo = info
+      cat.react(info)
+    }
   })
 
   // The diary: a small log of every day, and an entry in the cat's own words every 3 days.
@@ -151,6 +167,15 @@ function start(): void {
     stats: loadStats(savePath, Date.now()),
     chatty: () => CHATTY[profile().annoyance],
     age: () => profile().age,
+    mischief: {
+      allowed: () => settings.prefs.mischief,
+      idleSeconds: () => powerMonitor.getSystemIdleTime(),
+      // Keys pressed lately with the mouse still: JM is typing.
+      typing: () => powerMonitor.getSystemIdleTime() < 5 && (cursorInfo?.stillMs ?? 0) > 5000,
+      minimize: minimizeWindow,
+      restore: restoreWindow,
+      playPause: pressPlayPause
+    },
     onEvent: (e) => {
       soul.note(e)
       journal.record(e, Date.now())
@@ -522,6 +547,8 @@ function start(): void {
     hotkey: HOTKEY_LABEL,
     sounds: () => settings.prefs.sounds,
     setSounds,
+    mischief: () => settings.prefs.mischief,
+    setMischief: (on) => settings.setPrefs({ mischief: on }),
     hasProfile: () => settings.profile !== null,
     mind: () => ({ ...soul.mindState, requestsLeft: groq.status('think').requestsLeft }),
     thinkNow: is.dev ? () => void soul.thinkNow() : undefined,
@@ -596,6 +623,126 @@ function start(): void {
   screen.on('display-removed', screensChanged)
   screen.on('display-metrics-changed', screensChanged)
 
+  // The app windows, front to back: the cat walks on them, rides them, falls off and hides in
+  // them. Read a few times a second; the cat only hears about it when something changed.
+  let windowsKey = ''
+  const readWindows = (): Win[] =>
+    listWindows(process.pid).map((w, z) => {
+      const r = screen.screenToDipRect(null, w.rect)
+      const rect = {
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+        width: Math.round(r.width),
+        height: Math.round(r.height)
+      }
+      const b = screen.getDisplayMatching(rect).bounds
+      const full =
+        Math.abs(rect.x - b.x) <= 2 &&
+        Math.abs(rect.y - b.y) <= 2 &&
+        Math.abs(rect.width - b.width) <= 4 &&
+        Math.abs(rect.height - b.height) <= 4
+      const busy = full && !EVERYDAY_APPS.has(w.program)
+      return { id: w.id, z, rect, tab: w.tab, browser: w.browser, youtube: w.youtube, full, busy }
+    })
+  const watchWindows = setInterval(() => {
+    if (!started) return
+    let wins: Win[]
+    try {
+      wins = readWindows()
+    } catch {
+      return
+    }
+    const key = JSON.stringify(wins)
+    if (key === windowsKey) return
+    windowsKey = key
+    cat.surfacesChanged(world.setWindows(wins))
+  }, 180)
+
+  // Lines inside windows (panel borders, a video's edge, rows of thumbnails): every few seconds
+  // a look at the screen the cat is on. The picture is only searched for long straight edges in
+  // memory, then dropped. A line counts once it is there on two looks in a row.
+  const steady = new SteadyLines()
+  let scanning = false
+  let scanDisplay = -1
+  const scanLines = async (): Promise<void> => {
+    if (!started || scanning || cat.current.hidden) return
+    if (powerMonitor.getSystemIdleTime() > 120) return // nothing is changing on screen
+    if (world.windows()[0]?.busy) return steady.reset() // a game in front: leave it alone
+    scanning = true
+    try {
+      const p = cat.position()
+      const d = screen.getDisplayNearestPoint({ x: Math.round(p.x), y: Math.round(p.y) })
+      if (d.id !== scanDisplay) {
+        steady.reset()
+        scanDisplay = d.id
+      }
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: {
+          width: Math.round(d.bounds.width * d.scaleFactor),
+          height: Math.round(d.bounds.height * d.scaleFactor)
+        }
+      })
+      const src =
+        sources.find((s) => s.display_id === String(d.id)) ??
+        (sources.length === 1 ? sources[0] : undefined)
+      if (!src || src.thumbnail.isEmpty()) return
+      const { width, height } = src.thumbnail.getSize()
+      const k = width / d.bounds.width // bitmap pixels per DIP
+      const toPx = (r: Rect): Rect => ({
+        x: (r.x - d.bounds.x) * k,
+        y: (r.y - d.bounds.y) * k,
+        width: r.width * k,
+        height: r.height * k
+      })
+      // Not the cat itself (and its bubbles), nor this app's own windows.
+      const ignore = [
+        { x: p.x - 140, y: p.y - 180, width: 280, height: 188 },
+        ...BrowserWindow.getAllWindows()
+          .filter((w) => !w.isDestroyed() && w.isVisible() && !overlays.owns(w))
+          .map((w) => w.getBounds())
+      ].map(toPx)
+      const bitmap = { data: src.thumbnail.toBitmap(), width, height }
+      const found = steady.update(findLines(bitmap, { minLength: LINE_MIN * k, ignore }))
+      const ledges: Ledge[] = []
+      for (const l of found) {
+        const y = l.y / k + d.bounds.y
+        const x0 = l.x0 / k + d.bounds.x
+        const x1 = l.x1 / k + d.bounds.x
+        const mid = (x0 + x1) / 2
+        // It belongs to the window it is drawn in, and only stays inside that window.
+        const w = world.windowAt({ x: mid, y: y - 4 })
+        if (!w || world.windowAt({ x: mid, y: y + 4 })?.id !== w.id) continue
+        const a = Math.max(x0, w.rect.x)
+        const b = Math.min(x1, w.rect.x + w.rect.width)
+        const room = y - 90 >= d.workArea.y && y <= d.workArea.y + d.workArea.height - 24
+        if (b - a < LINE_MIN || !room) continue
+        ledges.push({
+          win: w.id,
+          kind: 'line',
+          x0: a,
+          x1: b,
+          y,
+          tab: w.browser ? w.tab : undefined
+        })
+      }
+      world.setLines(ledges, d.bounds)
+      if (is.dev && process.env.PUSA_DEBUG_LINES)
+        console.log(
+          `[lines] ${found.length} steady, ${ledges.length} usable:`,
+          ledges
+            .map((l) => `y${Math.round(l.y)} x${Math.round(l.x0)}-${Math.round(l.x1)}`)
+            .join(' ')
+        )
+      cat.surfacesChanged(new Map())
+    } catch (err) {
+      console.warn('[lines] could not look at the screen', err)
+    } finally {
+      scanning = false
+    }
+  }
+  const watchLines = setInterval(() => void scanLines(), 2500)
+
   // First run: meet the pet before it moves in. After that it just walks in.
   if (settings.profile) begin()
   else setup.open()
@@ -617,6 +764,8 @@ function start(): void {
     clearInterval(minute)
     clearInterval(diaryCheck)
     clearInterval(watchIdle)
+    clearInterval(watchWindows)
+    clearInterval(watchLines)
     cursor.stop()
     save()
     journal.flush(true)

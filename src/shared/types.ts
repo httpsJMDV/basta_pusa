@@ -141,6 +141,11 @@ export interface CatState {
   bed: { x: number; y: number } | null
   /** Low on AI quota: slow blinks, yawns, thinks less often. */
   drowsy: boolean
+  /**
+   * Windows in front of the one it is on (screen DIPs). The overlays hide the cat wherever they
+   * overlap it, so it looks inside its window. Empty on the floor or in the air.
+   */
+  cover: Rect[]
   /** Goes up by one on every change. */
   seq: number
 }
@@ -290,6 +295,8 @@ export interface DiaryApi {
 export interface Prefs {
   /** Meows and purrs out loud when it talks. */
   sounds: boolean
+  /** Lets it knock windows down (minimize) and pause videos, putting them back later. */
+  mischief: boolean
 }
 
 // ---------- Talking to the cat (voice or typing) ----------

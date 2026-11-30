@@ -1,0 +1,292 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { positionAt } from '../../shared/motion'
+import type { CatState, PetConfig, Point } from '../../shared/types'
+import { Cat } from './cat'
+import { World, type Screen, type Win } from './world'
+
+// The cat among app windows: standing on them, riding along, falling off, hiding inside.
+
+const pet = JSON.parse(
+  readFileSync(resolve(__dirname, '../../../pets/cat/config.json'), 'utf8')
+) as PetConfig
+
+class FakeClock {
+  t = 1_000_000
+  private timers: { at: number; fn: () => void; id: number }[] = []
+  private nextId = 0
+  now = (): number => this.t
+  setTimer = (fn: () => void, ms: number): number => {
+    const id = ++this.nextId
+    this.timers.push({ at: this.t + ms, fn, id })
+    return id
+  }
+  clearTimer = (id: unknown): void => {
+    this.timers = this.timers.filter((x) => x.id !== id)
+  }
+  advance(ms: number): void {
+    const end = this.t + ms
+    for (;;) {
+      const due = this.timers.filter((x) => x.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!due) break
+      this.timers = this.timers.filter((x) => x !== due)
+      this.t = due.at
+      due.fn()
+    }
+    this.t = end
+  }
+}
+
+const MAIN: Screen = {
+  id: 1,
+  bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+  workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+  scaleFactor: 1
+}
+const FLOOR = 1040
+
+function win(id: number, z: number, x: number, y: number, width: number, height: number): Win {
+  return { id, z, rect: { x, y, width, height }, tab: 0, browser: false, youtube: false }
+}
+
+let clock: FakeClock
+let world: World
+let cursor: Point
+let rnd: number
+let states: CatState[]
+let cat: Cat
+
+const last = (): CatState => states[states.length - 1]
+const where = (): Point => positionAt(last().motion, clock.now(), cursor)
+
+beforeEach(() => {
+  clock = new FakeClock()
+  world = new World()
+  world.setScreens([MAIN], 1)
+  cursor = { x: 1800, y: 100 }
+  rnd = 0.99 // no exploring unless a test wants it
+  states = []
+  cat = new Cat({
+    pet,
+    world,
+    now: clock.now,
+    random: () => rnd,
+    cursor: () => cursor,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    emit: (s) => states.push(s)
+  })
+})
+
+/** Drop the cat from the scruff at `p` with no throw. */
+function dropAt(p: Point): void {
+  cursor = p
+  cat.grab()
+  cat.release({ x: 0, y: 0 })
+  clock.advance(3000)
+}
+
+describe('world ledges', () => {
+  it('uses window tops with room above, not maximized ones', () => {
+    world.setWindows([win(1, 0, 0, 0, 1920, 1040), win(2, 1, 300, 500, 800, 400)])
+    const tops = world.ledges().filter((l) => l.kind === 'top')
+    expect(tops.map((l) => l.win)).toEqual([2])
+  })
+
+  it('splits a ledge where a window in front covers it', () => {
+    world.setWindows([win(1, 0, 600, 300, 200, 600), win(2, 1, 300, 500, 800, 400)])
+    const open = world.openLedges(50).filter((l) => l.win === 2)
+    expect(open).toHaveLength(2)
+    expect(open[0].x1).toBe(600)
+    expect(open[1].x0).toBe(800)
+  })
+
+  it('keeps lines seen inside a window with that window when it moves', () => {
+    world.setWindows([win(1, 0, 100, 100, 1000, 800)])
+    world.setLines([{ win: 1, kind: 'line', x0: 200, x1: 900, y: 600 }], MAIN.bounds)
+    const moved = world.setWindows([win(1, 0, 150, 120, 1000, 800)])
+    expect(moved.get(1)).toEqual({ x: 50, y: 20 })
+    expect(world.ledges().find((l) => l.kind === 'line')).toMatchObject({
+      x0: 250,
+      x1: 950,
+      y: 620
+    })
+  })
+})
+
+describe('the cat on windows', () => {
+  beforeEach(() => {
+    world.setWindows([win(7, 0, 400, 600, 900, 300)])
+  })
+
+  it('dropped above a window lands on its top edge', () => {
+    dropAt({ x: 800, y: 300 })
+    expect(where().y).toBeCloseTo(600, 0)
+    expect(last().motion.kind).toBe('still')
+  })
+
+  it('rides along when its window moves', () => {
+    dropAt({ x: 800, y: 300 })
+    const before = where()
+    const moved = world.setWindows([win(7, 0, 500, 550, 900, 300)])
+    cat.surfacesChanged(moved)
+    expect(where().x).toBeCloseTo(before.x + 100, 0)
+    expect(where().y).toBeCloseTo(550, 0)
+  })
+
+  it('falls to the floor when its window is closed or minimized', () => {
+    dropAt({ x: 800, y: 300 })
+    cat.surfacesChanged(world.setWindows([]))
+    expect(last().anim).toBe('fall')
+    clock.advance(3000)
+    expect(where().y).toBeCloseTo(FLOOR, 0)
+  })
+
+  it('is hidden inside its window when another window comes in front, and only naps or sits', () => {
+    dropAt({ x: 800, y: 300 })
+    cat.surfacesChanged(
+      world.setWindows([win(9, 0, 300, 200, 1200, 800), win(7, 1, 400, 600, 900, 300)])
+    )
+    expect(last().cover.length).toBeGreaterThan(0)
+    expect(cat.doing()).toContain('hidden inside a window')
+    clock.advance(60_000)
+    expect(['sit', 'sleep', 'blink', 'watch']).toContain(last().anim)
+    expect(where().y).toBeCloseTo(600, 0) // still in its window, not wandering off
+  })
+
+  it('goes for a walk and jumps up onto a window within reach', () => {
+    world.setWindows([win(7, 0, 400, 780, 900, 300)]) // top 260 above the floor
+    dropAt({ x: 200, y: 900 })
+    rnd = 0.01 // explore, and pick the first option
+    let up = false
+    for (let i = 0; i < 40 && !up; i++) {
+      clock.advance(2000)
+      up = Math.abs(where().y - 780) < 1
+    }
+    expect(up).toBe(true)
+  })
+})
+
+describe('lines inside windows', () => {
+  const browserWin = (tab: number, z = 0): Win => ({
+    ...win(5, z, 0, 0, 1920, 1040),
+    browser: true,
+    tab
+  })
+
+  it('drops a line that is in plain view but no longer seen, keeps one under a window', () => {
+    world.setWindows([win(1, 0, 100, 100, 1000, 800)])
+    world.setLines([{ win: 1, kind: 'line', x0: 200, x1: 900, y: 600 }], MAIN.bounds)
+    world.setLines([], MAIN.bounds)
+    expect(world.ledges().filter((l) => l.kind === 'line')).toHaveLength(0)
+
+    world.setLines([{ win: 1, kind: 'line', x0: 200, x1: 900, y: 600 }], MAIN.bounds)
+    world.setWindows([win(2, 0, 0, 0, 1920, 1040), win(1, 1, 100, 100, 1000, 800)])
+    world.setLines([], MAIN.bounds) // covered now, so it could not be seen
+    expect(world.ledges().filter((l) => l.kind === 'line')).toHaveLength(1)
+  })
+
+  it('stays in its tab when JM switches tabs, hidden, and is there again on coming back', () => {
+    world.setWindows([browserWin(111)])
+    world.setLines([{ win: 5, kind: 'line', x0: 300, x1: 1500, y: 500, tab: 111 }], MAIN.bounds)
+    dropAt({ x: 800, y: 300 })
+    expect(where().y).toBeCloseTo(500, 0)
+
+    cat.surfacesChanged(world.setWindows([browserWin(222)])) // another tab in front
+    expect(where().y).toBeCloseTo(500, 0) // did not fall
+    expect(last().cover.length).toBe(1)
+    expect(cat.doing()).toContain('hidden inside a window')
+
+    cat.surfacesChanged(world.setWindows([browserWin(111)])) // back to its tab
+    expect(last().cover).toEqual([])
+    expect(where().y).toBeCloseTo(500, 0)
+  })
+})
+
+describe('mischief', () => {
+  let calls: string[]
+  let allowed: boolean
+  let typing: boolean
+
+  function naughtyCat(): void {
+    calls = []
+    states = []
+    cat = new Cat({
+      pet,
+      world,
+      now: clock.now,
+      random: () => rnd,
+      cursor: () => cursor,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      emit: (s) => states.push(s),
+      mischief: {
+        allowed: () => allowed,
+        idleSeconds: () => 60, // JM has been ignoring it
+        typing: () => typing,
+        minimize: (id) => (calls.push(`minimize ${id}`), true),
+        restore: (id) => (calls.push(`restore ${id}`), true),
+        playPause: () => void calls.push('playPause')
+      }
+    })
+  }
+
+  beforeEach(() => {
+    allowed = true
+    typing = false
+    rnd = 0.01
+    naughtyCat()
+  })
+
+  /** A maximized window with a line high up near its minimize button, the cat on that line. */
+  function onLineNearButton(w: Win = win(3, 0, 0, 0, 1920, 1040)): void {
+    world.setWindows([w])
+    world.setLines(
+      [{ win: w.id, kind: 'line', x0: 1500, x1: 1900, y: 300, tab: w.tab }],
+      MAIN.bounds
+    )
+    rnd = 0.99
+    dropAt({ x: 1700, y: 120 })
+    expect(where().y).toBeCloseTo(300, 0)
+    rnd = 0.01
+  }
+
+  it('swipes its window down, falls when it is gone, and brings it back later', () => {
+    onLineNearButton()
+    for (let i = 0; i < 20 && !calls.length; i++) clock.advance(1000)
+    expect(calls).toEqual(['minimize 3'])
+    cat.surfacesChanged(world.setWindows([])) // Windows hid it
+    clock.advance(5000)
+    expect(where().y).toBeCloseTo(FLOOR, 0)
+    clock.advance(130_000)
+    expect(calls).toContain('restore 3')
+  })
+
+  it('pauses the YouTube video it sits in, then plays it again', () => {
+    onLineNearButton({ ...win(4, 0, 0, 0, 1920, 1040), browser: true, youtube: true, tab: 9 })
+    clock.advance(60_000)
+    expect(calls.filter((c) => c === 'playPause')).toHaveLength(2)
+    expect(calls.some((c) => c.startsWith('minimize'))).toBe(false)
+  })
+
+  it('does nothing when JM turned mischief off, or is typing', () => {
+    allowed = false
+    onLineNearButton()
+    clock.advance(30_000)
+    expect(calls).toEqual([])
+    allowed = true
+    typing = true
+    clock.advance(30_000)
+    expect(calls).toEqual([])
+  })
+})
+
+describe('games and other full-screen apps', () => {
+  it('gives the cat nothing to climb in them', () => {
+    const game: Win = { ...win(8, 0, 0, 0, 1920, 1080), full: true, busy: true }
+    world.setWindows([game, win(2, 1, 300, 500, 800, 400)])
+    world.setLines([{ win: 8, kind: 'line', x0: 100, x1: 900, y: 400 }], MAIN.bounds)
+    expect(world.ledges().filter((l) => l.win === 8)).toEqual([])
+  })
+})

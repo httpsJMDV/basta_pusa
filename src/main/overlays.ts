@@ -104,6 +104,11 @@ export class Overlays {
     this.overlays = []
   }
 
+  /** True for one of these overlay windows. */
+  owns(win: BrowserWindow): boolean {
+    return this.overlays.some((o) => o.win === win)
+  }
+
   private find(sender: WebContents): Overlay | undefined {
     return this.overlays.find((o) => !o.win.isDestroyed() && o.win.webContents.id === sender.id)
   }
