@@ -1,0 +1,259 @@
+import { useCallback, useEffect, useRef } from 'react'
+import { extend, useApplication, useTick } from '@pixi/react'
+import { Container, Sprite, type Ticker } from 'pixi.js'
+import type { AnimName, CatState, Point, Rect } from '../../shared/types'
+import { isMoving, positionAt } from '../../shared/motion'
+import { pixelScale, resolveAnim } from '../../shared/pet'
+import type { FrameSet, LoadedPet } from './pet/loadPet'
+import { Zzz } from './Zzz'
+
+extend({ Container, Sprite })
+
+interface Props {
+  /** This window's area on the desktop; the cat's coordinates are desktop-wide. */
+  bounds: Rect
+  pet: LoadedPet
+  initial: CatState
+}
+
+/** How far the cursor must move with the button down before it counts as picking the cat up. */
+const DRAG_START_PX = 4
+
+/**
+ * Draws the cat from the state the main process sends. React renders this once; after that
+ * everything happens in the Pixi tick, so nothing re-renders per frame.
+ */
+export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
+  const { app } = useApplication()
+  const spriteRef = useRef<Sprite>(null)
+  const zzzRef = useRef<Container>(null)
+
+  // Live values read by the tick. Kept in a ref so updates never cause a React render.
+  const live = useRef({
+    state: initial,
+    cursor: { x: -1e6, y: -1e6 } as Point,
+    animName: initial.anim as AnimName,
+    animStart: 0, // set on the first tick
+    nextBlink: 0,
+    blinkUntil: 0,
+    interactive: false,
+    pressed: null as Point | null,
+    grabbed: false,
+    swing: { angle: 0, speed: 0, lastX: 0, vx: 0 },
+    zzz: null as Zzz | null
+  })
+
+  const scale = pixelScale(pet.config.scale, window.devicePixelRatio)
+
+  const frameSet = useCallback(
+    (name: AnimName): FrameSet => pet.anims[resolveAnim(pet.config, name).name]!,
+    [pet]
+  )
+
+  /** Is this point (window coordinates) on a pixel of the cat? */
+  const hit = useCallback(
+    (x: number, y: number): boolean => {
+      const sprite = spriteRef.current
+      const L = live.current
+      if (!sprite || !sprite.visible) return false
+      const set = frameSet(L.animName)
+      const mask = set.masks[currentFrame(set, L.animStart)]
+      const u = Math.floor((x - sprite.x) / sprite.scale.x + set.anchor[0] * set.width)
+      const v = Math.floor((y - sprite.y) / sprite.scale.y + set.anchor[1] * set.height)
+      // One art pixel of slack all round, so the edges are easy to grab.
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const px = u + dx
+          const py = v + dy
+          if (px >= 0 && py >= 0 && px < set.width && py < set.height && mask[py * set.width + px])
+            return true
+        }
+      return false
+    },
+    [frameSet]
+  )
+
+  const setInteractive = useCallback((on: boolean): void => {
+    const L = live.current
+    if (L.interactive === on) return
+    L.interactive = on
+    window.pusa.setInteractive(on)
+  }, [])
+
+  // Messages from the main process.
+  useEffect(() => {
+    const offState = window.pusa.onCatState((s) => {
+      const L = live.current
+      if (s.anim !== L.state.anim) {
+        L.animName = s.anim
+        L.animStart = performance.now()
+      }
+      L.state = s
+    })
+    const offCursor = window.pusa.onCursor((p) => {
+      live.current.cursor = p
+    })
+    return () => {
+      offState()
+      offCursor()
+    }
+  }, [])
+
+  // Mouse on the cat: click to poke, drag to pick up, right-click for the menu.
+  useEffect(() => {
+    const canvas = app.canvas
+    const L = live.current
+    const toDesktop = (e: PointerEvent): Point => ({
+      x: e.clientX + bounds.x,
+      y: e.clientY + bounds.y
+    })
+    const finish = (): void => {
+      L.pressed = null
+      L.grabbed = false
+    }
+    const down = (e: PointerEvent): void => {
+      if (e.button !== 0 || !hit(e.clientX, e.clientY)) return
+      L.pressed = { x: e.clientX, y: e.clientY }
+      canvas.setPointerCapture(e.pointerId)
+    }
+    const move = (e: PointerEvent): void => {
+      if (!L.pressed) return
+      if (L.grabbed) {
+        L.cursor = toDesktop(e) // smoother than waiting for the main process
+      } else if (Math.hypot(e.clientX - L.pressed.x, e.clientY - L.pressed.y) > DRAG_START_PX) {
+        L.grabbed = true
+        L.cursor = toDesktop(e)
+        window.pusa.grab()
+      }
+    }
+    const up = (e: PointerEvent): void => {
+      if (!L.pressed) return
+      if (L.grabbed) window.pusa.release()
+      else window.pusa.click()
+      finish()
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId)
+    }
+    const lost = (): void => {
+      if (L.grabbed) window.pusa.release()
+      finish()
+    }
+    const menu = (e: MouseEvent): void => {
+      e.preventDefault()
+      if (hit(e.clientX, e.clientY)) window.pusa.showMenu()
+    }
+    canvas.addEventListener('pointerdown', down)
+    canvas.addEventListener('pointermove', move)
+    canvas.addEventListener('pointerup', up)
+    canvas.addEventListener('lostpointercapture', lost)
+    canvas.addEventListener('contextmenu', menu)
+    return () => {
+      canvas.removeEventListener('pointerdown', down)
+      canvas.removeEventListener('pointermove', move)
+      canvas.removeEventListener('pointerup', up)
+      canvas.removeEventListener('lostpointercapture', lost)
+      canvas.removeEventListener('contextmenu', menu)
+    }
+  }, [app, bounds, hit])
+
+  useEffect(() => {
+    const zzz = new Zzz(zzzRef.current!)
+    live.current.zzz = zzz
+    return () => zzz.destroy()
+  }, [])
+
+  const tick = useCallback(
+    (ticker: Ticker) => {
+      const sprite = spriteRef.current
+      const L = live.current
+      if (!sprite) return
+      const now = Date.now()
+      const t = performance.now()
+      const st = L.state
+      if (L.animStart === 0) L.animStart = t
+      if (L.nextBlink === 0) L.nextBlink = t + 3000
+
+      if (st.hidden) {
+        sprite.visible = false
+        L.zzz?.clear()
+        setInteractive(false)
+        ticker.maxFPS = 4
+        return
+      }
+
+      // Pick the frame. While sitting it blinks now and then.
+      let name: AnimName = st.anim
+      if (name === 'sit') {
+        if (t > L.nextBlink) {
+          L.blinkUntil = t + 140
+          L.nextBlink = t + 2500 + Math.random() * 4500
+        }
+        if (t < L.blinkUntil && pet.anims.blink) name = 'blink'
+      }
+      const set = frameSet(name)
+      const drawn = frameSet(L.animName)
+      sprite.texture = set.textures[name === L.animName ? currentFrame(set, L.animStart) : 0]
+      sprite.anchor.set(set.anchor[0], set.anchor[1])
+      const flip = (pet.config.facing === 'right' ? 1 : -1) * st.facing
+      sprite.scale.set(scale * flip, scale)
+
+      const p = positionAt(st.motion, now, L.cursor)
+      sprite.position.set(p.x - bounds.x, p.y - bounds.y)
+
+      // Held by the scruff: swing like a pendulum when the cursor moves.
+      const sw = L.swing
+      const dt = Math.min(ticker.deltaMS, 50) / 1000
+      if (st.anim === 'dangle') {
+        sw.vx += ((L.cursor.x - sw.lastX) / Math.max(dt, 0.001) - sw.vx) * 0.25
+        // Cursor moving right leaves the body trailing left, which is a clockwise (+) turn.
+        const target = Math.max(-0.7, Math.min(0.7, sw.vx * 0.0007))
+        sw.speed += ((target - sw.angle) * 70 - sw.speed * 7) * dt
+        sw.angle += sw.speed * dt
+      } else {
+        sw.angle = 0
+        sw.speed = 0
+        sw.vx = 0
+      }
+      sw.lastX = L.cursor.x
+      sprite.rotation = sw.angle
+
+      // Only draw when the cat is on (or near) this monitor.
+      const w = drawn.width * scale
+      const h = drawn.height * scale
+      sprite.visible =
+        sprite.x > -w &&
+        sprite.x < bounds.width + w &&
+        sprite.y > -h &&
+        sprite.y < bounds.height + h * 2
+
+      // Take the mouse only while it is on the cat (or dragging it); otherwise clicks go through.
+      setInteractive(L.pressed !== null || hit(L.cursor.x - bounds.x, L.cursor.y - bounds.y))
+
+      // Zzz while asleep, rising from its head.
+      const zzz = L.zzz
+      if (zzz) {
+        if (st.anim === 'sleep' && sprite.visible) {
+          zzz.emitFrom(sprite.x + 7 * scale * flip, sprite.y - 13 * scale, scale, t)
+        }
+        zzz.update(t)
+      }
+
+      // Save power: full speed only while something moves on this monitor.
+      const busy = isMoving(st.motion, now) || L.pressed !== null
+      ticker.maxFPS = !sprite.visible ? (busy ? 30 : 8) : busy ? 60 : 24
+    },
+    [bounds, frameSet, hit, pet, scale, setInteractive]
+  )
+  useTick(tick)
+
+  return (
+    <pixiContainer>
+      <pixiSprite ref={spriteRef} />
+      <pixiContainer ref={zzzRef} />
+    </pixiContainer>
+  )
+}
+
+function currentFrame(set: FrameSet, start: number): number {
+  const i = Math.floor(((performance.now() - start) / 1000) * set.fps)
+  return set.loop ? i % set.textures.length : Math.min(i, set.textures.length - 1)
+}

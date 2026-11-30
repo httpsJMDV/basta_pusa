@@ -1,0 +1,32 @@
+import type { AnimDef, AnimName, PetConfig } from './types'
+
+/**
+ * Screen pixels per art pixel on a monitor with this scale factor, rounded so every art pixel
+ * covers a whole number of real pixels. Keeps pixel art crisp at 125% or 150% Windows scaling.
+ */
+export function pixelScale(scale: number, scaleFactor: number): number {
+  return Math.max(1, Math.round(scale * scaleFactor)) / scaleFactor
+}
+
+/** When a pet's sheet has no frames for an animation, use the next one in its list. */
+const FALLBACKS: Record<AnimName, AnimName[]> = {
+  sit: [],
+  blink: ['sit'],
+  walk: ['sit'],
+  run: ['walk', 'sit'],
+  sleep: ['sit'],
+  dangle: ['fall', 'sit'],
+  fall: ['dangle', 'sit']
+}
+
+export function resolveAnim(pet: PetConfig, name: AnimName): { name: AnimName; def: AnimDef } {
+  for (const n of [name, ...FALLBACKS[name]]) {
+    const def = pet.animations[n]
+    if (def) return { name: n, def }
+  }
+  throw new Error(`Pet "${pet.id}" has no "sit" animation`)
+}
+
+export function anchorOf(pet: PetConfig, name: AnimName): [number, number] {
+  return resolveAnim(pet, name).def.anchor ?? pet.anchor
+}

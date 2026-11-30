@@ -1,0 +1,40 @@
+import type { Motion, Point } from './types'
+
+/** Screen pixels per second squared. */
+export const GRAVITY = 2600
+
+/** Where a motion puts the cat at time `t`. A held cat hangs from the cursor. */
+export function positionAt(m: Motion, t: number, cursor: Point): Point {
+  switch (m.kind) {
+    case 'still':
+      return { x: m.x, y: m.y }
+    case 'held':
+      return { x: cursor.x, y: cursor.y }
+    case 'line': {
+      const s = (Math.min(Math.max(t, m.t0), m.t1) - m.t0) / 1000
+      return { x: m.x + m.vx * s, y: m.y }
+    }
+    case 'fall': {
+      const total = fallSeconds(m)
+      const s = Math.min(Math.max(t - m.t0, 0) / 1000, total)
+      const x = Math.min(Math.max(m.x + m.vx * s, m.minX), m.maxX)
+      // Exactly on the floor once landed, not a rounding error above it.
+      const y = s >= total ? m.floorY : Math.min(m.y + m.vy * s + 0.5 * GRAVITY * s * s, m.floorY)
+      return { x, y }
+    }
+  }
+}
+
+/** Seconds until a falling cat reaches the floor. */
+export function fallSeconds(m: Extract<Motion, { kind: 'fall' }>): number {
+  const drop = m.floorY - m.y
+  if (drop <= 0) return 0
+  return (-m.vy + Math.sqrt(m.vy * m.vy + 2 * GRAVITY * drop)) / GRAVITY
+}
+
+/** True while the cat's position is changing on its own. */
+export function isMoving(m: Motion, t: number): boolean {
+  if (m.kind === 'line') return t < m.t1
+  if (m.kind === 'fall') return t < m.t0 + fallSeconds(m) * 1000
+  return m.kind === 'held'
+}
