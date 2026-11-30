@@ -6,6 +6,8 @@ import { isMoving, positionAt } from '../../shared/motion'
 import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
 import type { FrameSet, LoadedPet } from './pet/loadPet'
 import {
+  BED_LIFT,
+  BedView,
   BowlView,
   FoodBubble,
   LaserDot,
@@ -36,6 +38,7 @@ interface Effects {
   bowl: BowlView
   laser: LaserDot
   speech: SpeechBubble
+  bed: BedView
 }
 
 /**
@@ -194,7 +197,8 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       hearts: new Particles(front, heartStyle),
       bubble: new FoodBubble(front),
       laser: new LaserDot(front),
-      speech: new SpeechBubble(front)
+      speech: new SpeechBubble(front),
+      bed: new BedView(back, front)
     }
     const L = live.current
     L.fx = fx
@@ -205,6 +209,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       fx.bowl.destroy()
       fx.laser.destroy()
       fx.speech.destroy()
+      fx.bed.destroy()
       L.fx = null
     }
   }, [])
@@ -229,6 +234,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         fx.bubble.update(false, 0, 0, scale, t)
         fx.speech.update(null, 0, 0, t)
         fx.bowl.update(null, bounds, scale)
+        fx.bed.update(null, bounds, scale)
         fx.laser.update(false, cursorHere)
         setInteractive(false)
         ticker.maxFPS = 4
@@ -239,8 +245,9 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       let name: AnimName = st.anim
       if (name === 'sit') {
         if (t > L.nextBlink) {
-          L.blinkUntil = t + 140
-          L.nextBlink = t + 2500 + Math.random() * 4500
+          L.blinkUntil = t + (st.drowsy ? 450 : 140)
+          // Drowsy (low on AI quota): slow, heavy blinks, more often.
+          L.nextBlink = t + (st.drowsy ? 1500 + Math.random() * 2000 : 2500 + Math.random() * 4500)
         }
         if (t < L.blinkUntil && pet.anims.blink) name = 'blink'
       }
@@ -253,6 +260,9 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
 
       const p = positionAt(st.motion, now, L.cursor)
       sprite.position.set(p.x - bounds.x, p.y - bounds.y)
+      // Asleep in its bed: sink into the cushion so the front rim covers its bottom.
+      if (st.bed && st.anim === 'sleep' && Math.abs(p.x - st.bed.x) < 6)
+        sprite.y -= BED_LIFT * scale
 
       // Held by the scruff: swing like a pendulum when the cursor moves.
       const sw = L.swing
@@ -314,6 +324,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         !words && sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'
       fx.bubble.update(asking, headX, headY - 3 * scale, scale, t)
       fx.bowl.update(st.bowl, bounds, scale)
+      fx.bed.update(st.bed, bounds, scale)
       fx.laser.update(st.laser, cursorHere)
 
       // Save power: full speed only while something moves on this monitor.

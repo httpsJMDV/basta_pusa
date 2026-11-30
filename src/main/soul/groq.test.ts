@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AllPoolsBusy, Groq, GroqError, parseDuration, type FetchFn } from './groq'
+import { AllPoolsBusy, Groq, GroqError, GroqOffline, parseDuration, type FetchFn } from './groq'
 
 const MODELS = {
   think: 'openai/gpt-oss-20b',
@@ -119,5 +119,100 @@ describe('parseDuration', () => {
     expect(parseDuration('30')).toBe(30_000)
     expect(parseDuration(null)).toBeNull()
     expect(parseDuration('soon')).toBeNull()
+  })
+})
+
+describe('Groq quota', () => {
+  const limits = (
+    remaining: number,
+    resetReq = '1m26.4s',
+    tokens = 7000
+  ): Record<string, string> => ({
+    'x-ratelimit-limit-requests': '1000',
+    'x-ratelimit-remaining-requests': String(remaining),
+    'x-ratelimit-reset-requests': resetReq,
+    'x-ratelimit-limit-tokens': '8000',
+    'x-ratelimit-remaining-tokens': String(tokens),
+    'x-ratelimit-reset-tokens': '3s'
+  })
+
+  it('reads what is left from every reply', async () => {
+    const f = fakeGroq(() => ({ status: 200, headers: limits(812) }))
+    const g = new Groq(['k1'], { ...MODELS, spare: '', talk: '' }, f.fetch)
+    expect(g.status().requestsLeft).toBeNull() // nothing known yet
+    await g.chat('think', REQ)
+    expect(g.status()).toEqual({
+      level: 'ok',
+      retryAt: null,
+      requestsLeft: 812,
+      usablePools: 1,
+      totalPools: 1
+    })
+  })
+
+  it('skips a pool it knows is empty without spending a request on it', async () => {
+    let t = 0
+    const f = fakeGroq((c) =>
+      c.key === 'k1' ? { status: 200, headers: limits(0) } : { status: 200, headers: limits(500) }
+    )
+    const g = new Groq(['k1', 'k2'], { ...MODELS, spare: '', talk: '' }, f.fetch, () => t)
+    await g.chat('think', REQ) // key 1 answers, but says it has nothing left
+    await g.chat('think', REQ)
+    expect(f.calls.map((c) => c.key)).toEqual(['k1', 'k2'])
+    t = 90_000 // key 1 refills a request
+    await g.chat('think', REQ)
+    expect(f.calls.map((c) => c.key)).toEqual(['k1', 'k2', 'k1'])
+  })
+
+  it('waits out a pool short on tokens this minute', async () => {
+    let t = 0
+    const f = fakeGroq(() => ({ status: 200, headers: limits(900, '1m', 200) }))
+    const g = new Groq(['k1', 'k2'], { ...MODELS, spare: '', talk: '' }, f.fetch, () => t)
+    await g.chat('think', REQ)
+    await g.chat('think', REQ)
+    expect(f.calls.map((c) => c.key)).toEqual(['k1', 'k2'])
+    t = 4000
+    await g.chat('think', REQ)
+    expect(f.calls[2].key).toBe('k1')
+  })
+
+  it('is low once every pool has reported little left, and empty with a retry time', async () => {
+    let t = 0
+    const f = fakeGroq(() => ({ status: 200, headers: limits(20) }))
+    const g = new Groq(['k1', 'k2'], { ...MODELS, spare: '', talk: '' }, f.fetch, () => t)
+    await g.chat('think', REQ)
+    expect(g.status().level).toBe('ok') // key 2 is untouched, so probably still full
+
+    // Key 1 rests, key 2 answers and reports 20 left: every usable pool is low.
+    const k2only = new Groq(
+      ['k1', 'k2'],
+      { ...MODELS, spare: '', talk: '' },
+      fakeGroq((c) =>
+        c.key === 'k1'
+          ? { status: 429, headers: { 'retry-after': '5' } }
+          : { status: 200, headers: limits(20) }
+      ).fetch,
+      () => t
+    )
+    await k2only.chat('think', REQ) // key 1 rests 5 s, key 2 reports 20 left
+    expect(k2only.status().level).toBe('low')
+
+    k2only.simulateEmpty(2 * 60_000)
+    expect(k2only.status()).toMatchObject({
+      level: 'empty',
+      retryAt: t + 2 * 60_000,
+      usablePools: 0
+    })
+    t += 2 * 60_000 + 1
+    expect(k2only.status().level).not.toBe('empty')
+  })
+
+  it('tells "no internet" apart from "out of quota"', async () => {
+    const offline: FetchFn = async () => {
+      throw new TypeError('fetch failed')
+    }
+    await expect(new Groq(['k1', 'k2'], MODELS, offline).chat('think', REQ)).rejects.toBeInstanceOf(
+      GroqOffline
+    )
   })
 })

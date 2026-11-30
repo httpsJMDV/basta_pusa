@@ -1,6 +1,6 @@
-import type { Mood, PetProfile, SoulCard, Stats } from '../../shared/types'
+import type { MindState, Mood, PetProfile, SoulCard, Stats } from '../../shared/types'
 import type { CatEvent } from '../body/cat'
-import { AllPoolsBusy, type ChatMessage, type Purpose } from './groq'
+import { AllPoolsBusy, GroqOffline, type ChatMessage, type Purpose, type QuotaStatus } from './groq'
 import { extractJson, parsePlan, type SoulPlan } from './plan'
 import { diaryMessages, thinkMessages, type Situation } from './prompt'
 
@@ -44,8 +44,19 @@ export interface SoulDeps {
   clearTimer(handle: unknown): void
   /** Minutes between thoughts. */
   intervalMin(): number
+  /** What the AI quota looks like right now. */
+  quota?(): QuotaStatus
+  /** The mind changed state: drowsy when low, asleep (until a time) when empty, or offline. */
+  onMind?(state: MindState, until: number | null): void
   log?(line: string): void
 }
+
+/** Thoughts come this many times less often while the quota is low. */
+const DROWSY_SLOWDOWN = 2.5
+/** A pool that frees up sooner than this is just waited for; the cat does not go to bed. */
+const BED_AFTER_MS = 60_000
+/** How often to look for the internet again while offline. */
+const OFFLINE_RETRY_MS = 2 * 60_000
 
 /** Events that make it think again soon instead of waiting for the next turn. */
 const URGENT = new Set<SoulEvent>([
@@ -92,6 +103,8 @@ export class Soul {
   private lastIgnoredAt = -Infinity
   private prevIdleMin = 0
   private folding = false
+  private mind: MindState = 'awake'
+  private mindUntil: number | null = null
 
   constructor(
     private readonly d: SoulDeps,
@@ -102,6 +115,11 @@ export class Soul {
 
   get remembered(): SoulMemory {
     return this.memory
+  }
+
+  /** How the mind is doing, and until when it sleeps. */
+  get mindState(): { state: MindState; until: number | null } {
+    return { state: this.mind, until: this.mindUntil }
   }
 
   start(delayMs = 4000): void {
@@ -178,8 +196,17 @@ export class Soul {
     this.thinking = true
     const intervalMs = this.d.intervalMin() * 60_000
     let next = intervalMs
+    let exact = false // retry times come from Groq and are not jittered
     try {
       const now = this.d.now()
+      // Known to be empty: no request spent to find out again.
+      const before = this.d.quota?.()
+      if (before?.level === 'empty' && before.retryAt !== null) {
+        next = this.waitFor(before.retryAt)
+        exact = true
+        return null
+      }
+      this.lastThinkAt = now
       const r = this.d.read()
       const m = this.memory
       const situation: Situation = {
@@ -194,8 +221,11 @@ export class Soul {
       }
       const messages = thinkMessages(this.d.profile(), this.d.card(), situation, m.diary)
       const reply = await this.d.ask('think', messages, 500)
-      this.lastThinkAt = this.d.now()
       this.events = []
+      // It got through: awake, or drowsy (and slower) when the quota is running low.
+      const low = this.d.quota?.().level === 'low'
+      this.setMind(low ? 'drowsy' : 'awake', null)
+      if (low) next = intervalMs * DROWSY_SLOWDOWN
       const plan = parsePlan(reply, this.d.random)
       if (!plan) {
         this.d.log?.('[soul] could not read the reply')
@@ -211,14 +241,41 @@ export class Soul {
       this.d.onPlan(plan)
       return plan
     } catch (err) {
-      if (err instanceof AllPoolsBusy) next = Math.max(intervalMs, err.retryAt - this.d.now())
+      if (err instanceof AllPoolsBusy) {
+        next = this.waitFor(err.retryAt)
+        exact = true
+      } else if (err instanceof GroqOffline) {
+        this.setMind('offline', null)
+        next = OFFLINE_RETRY_MS
+        exact = true
+      }
       this.d.log?.(`[soul] no thought this time: ${err instanceof Error ? err.message : err}`)
       return null
     } finally {
       this.thinking = false
-      const jitter = 1 + (this.d.random() - 0.5) * 0.3 // ±15% so it never feels clockwork
+      const jitter = exact ? 1 : 1 + (this.d.random() - 0.5) * 0.3 // ±15%, never clockwork
       this.schedule(next * jitter)
     }
+  }
+
+  /**
+   * Every pool is used up until `retryAt`. A short wait is just waited out; a long one puts the
+   * mind to sleep (the cat goes to bed) until then. Returns how long until the next try.
+   */
+  private waitFor(retryAt: number): number {
+    const wait = Math.max(0, retryAt - this.d.now())
+    if (wait >= BED_AFTER_MS) this.setMind('asleep', retryAt)
+    return wait + 3000
+  }
+
+  private setMind(state: MindState, until: number | null): void {
+    if (state === this.mind && until === this.mindUntil) return
+    this.mind = state
+    this.mindUntil = until
+    this.d.log?.(
+      `[soul] mind is ${state}${until ? ` until ${new Date(until).toLocaleTimeString()}` : ''}`
+    )
+    this.d.onMind?.(state, until)
   }
 
   private addEvent(text: string): void {

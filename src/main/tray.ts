@@ -1,10 +1,11 @@
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from 'electron'
-import type { Mood, Stats } from '../shared/types'
+import type { MindState, Mood, Stats } from '../shared/types'
 import type { CatCommand } from './body/cat'
 
 export interface TrayActions {
   petName: () => string
   status: () => { mood: Mood; stats: Stats; laser: boolean; hidden: boolean }
+  mind: () => { state: MindState; until: number | null; requestsLeft: number | null }
   command: (c: CatCommand) => void
   setHidden: (hidden: boolean) => void
   openSetup: () => void
@@ -14,6 +15,8 @@ export interface TrayActions {
   thinkNow?: () => void
   /** Developer only: write a diary entry now instead of waiting three days. */
   writeDiaryNow?: () => void
+  /** Developer only: pretend the quota ran out, to see the cat go to bed. */
+  simulateEmpty?: () => void
   openDevTools?: () => void
   quit: () => void
 }
@@ -28,12 +31,36 @@ export function statusLine(s: Stats): string {
   return `Fed ${dots(100 - s.hunger)}   Energy ${dots(s.energy)}   Love ${dots(s.affection)}`
 }
 
+/** How the AI mind is doing, in a few words. */
+export function mindLine(m: {
+  state: MindState
+  until: number | null
+  requestsLeft: number | null
+}): string {
+  switch (m.state) {
+    case 'awake':
+      return m.requestsLeft === null
+        ? 'Mind: awake'
+        : `Mind: awake · ${m.requestsLeft.toLocaleString()} thoughts left`
+    case 'drowsy':
+      return 'Mind: drowsy, running low on thoughts'
+    case 'asleep': {
+      if (!m.until) return 'Mind: asleep in bed'
+      const time = new Date(m.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      return `Mind: asleep in bed until ${time}`
+    }
+    case 'offline':
+      return 'Mind: offline, checking again soon'
+  }
+}
+
 /** The cat's menu, used by the tray icon and by right-clicking the cat. */
 export function buildMenu(a: TrayActions): Menu {
   const { mood, stats, laser, hidden } = a.status()
   const items: MenuItemConstructorOptions[] = [
     { label: `${a.petName()} · ${mood}`, enabled: false },
     { label: statusLine(stats), enabled: false },
+    { label: mindLine(a.mind()), enabled: false },
     { type: 'separator' },
     { label: 'Come here', click: () => a.command('come') },
     { label: 'Feed', click: () => a.command('feed') },
@@ -52,6 +79,8 @@ export function buildMenu(a: TrayActions): Menu {
   ]
   if (a.thinkNow) items.push({ label: 'Think now (dev)', click: a.thinkNow })
   if (a.writeDiaryNow) items.push({ label: 'Write diary now (dev)', click: a.writeDiaryNow })
+  if (a.simulateEmpty)
+    items.push({ label: 'Pretend quota ran out, 2 min (dev)', click: a.simulateEmpty })
   if (a.openDevTools) items.push({ label: 'Dev tools', click: a.openDevTools })
   items.push({ type: 'separator' }, { label: 'Quit', click: a.quit })
   return Menu.buildFromTemplate(items)
@@ -69,5 +98,7 @@ export function createTray(iconPath: string, a: TrayActions): Tray {
 
 export function updateTooltip(tray: Tray, a: TrayActions): void {
   const { mood } = a.status()
-  tray.setToolTip(`${a.petName()} is ${mood}`)
+  const { state } = a.mind()
+  const resting = state === 'asleep' || state === 'offline'
+  tray.setToolTip(resting ? `${a.petName()} is asleep in bed` : `${a.petName()} is ${mood}`)
 }

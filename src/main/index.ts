@@ -179,6 +179,19 @@ function start(): void {
       setTimer: (fn, ms) => setTimeout(fn, ms),
       clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
       intervalMin: () => Number(env.THINK_INTERVAL_MIN) || 4,
+      quota: () => groq.status('think'),
+      // Out of quota or offline: the cat sleeps in its bed until the mind is back.
+      onMind: (state, until) => {
+        cat.setMind(state)
+        const time = until
+          ? new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+          : ''
+        if (state === 'asleep')
+          journal.noteLine(Date.now(), `Ran out of thoughts and slept in my bed until ${time}.`)
+        if (state === 'offline')
+          journal.noteLine(Date.now(), 'Could not think (no internet), so I napped in my bed.')
+        updateTooltip(tray, actions)
+      },
       log: (line) => console.log(line)
     },
     loadMemory(memoryPath)
@@ -406,7 +419,15 @@ function start(): void {
     openSetup: () => setup.open(settings.profile ? 'Pet settings' : 'Meet your pet'),
     openDiary: () => diary.open(`${profile().name}'s diary`),
     hasProfile: () => settings.profile !== null,
+    mind: () => ({ ...soul.mindState, requestsLeft: groq.status('think').requestsLeft }),
     thinkNow: is.dev ? () => void soul.thinkNow() : undefined,
+    // Developer only: pretend every key is used up for 2 minutes, to see the bed and the wake-up.
+    simulateEmpty: is.dev
+      ? () => {
+          groq.simulateEmpty(2 * 60_000)
+          void soul.thinkNow()
+        }
+      : undefined,
     writeDiaryNow: is.dev ? () => void writeDiary(true) : undefined,
     openDevTools: is.dev ? () => overlays.openDevTools() : undefined,
     quit: () => app.quit()
@@ -474,11 +495,14 @@ function start(): void {
   // First run: meet the pet before it moves in. After that it just walks in.
   if (settings.profile) begin()
   else setup.open()
-  // Developer shortcut: PUSA_OPEN=setup,diary opens those windows at start.
+  // Developer shortcuts: PUSA_OPEN=setup,diary opens those windows at start; empty pretends the
+  // quota ran out 8 s in (the bed and the wake-up).
   if (is.dev) {
     const open = (process.env.PUSA_OPEN ?? '').split(',')
     if (open.includes('setup') && settings.profile) actions.openSetup()
     if (open.includes('diary')) actions.openDiary()
+    if (open.includes('empty') && settings.profile)
+      setTimeout(() => actions.simulateEmpty?.(), 8000)
   }
 
   app.on('before-quit', () => {

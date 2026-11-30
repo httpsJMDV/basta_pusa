@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { AllPoolsBusy, type ChatMessage, type Purpose } from './groq'
+import type { MindState } from '../../shared/types'
+import { AllPoolsBusy, GroqOffline, type ChatMessage, type Purpose, type QuotaStatus } from './groq'
 import type { SoulPlan } from './plan'
 import { DEFAULT_PROFILE, fallbackCard } from './profile'
 import { EMPTY_MEMORY, Soul, type SoulMemory } from './soul'
@@ -49,7 +50,17 @@ let asked: { purpose: Purpose; messages: ChatMessage[] }[]
 let answer: () => Promise<string>
 let plans: SoulPlan[]
 let saved: SoulMemory[]
+let quota: QuotaStatus
+let minds: [MindState, number | null][]
 let soul: Soul
+
+const OK: QuotaStatus = {
+  level: 'ok',
+  retryAt: null,
+  requestsLeft: 900,
+  usablePools: 6,
+  totalPools: 6
+}
 
 function makeSoul(memory: SoulMemory = { ...EMPTY_MEMORY, diary: [] }): Soul {
   return new Soul(
@@ -72,7 +83,9 @@ function makeSoul(memory: SoulMemory = { ...EMPTY_MEMORY, diary: [] }): Soul {
       saveMemory: (m) => saved.push(structuredClone(m)),
       setTimer: clock.setTimer,
       clearTimer: clock.clearTimer,
-      intervalMin: () => 4
+      intervalMin: () => 4,
+      quota: () => quota,
+      onMind: (state, until) => minds.push([state, until])
     },
     memory
   )
@@ -84,6 +97,8 @@ beforeEach(() => {
   answer = async () => REPLY
   plans = []
   saved = []
+  quota = OK
+  minds = []
   soul = makeSoul()
 })
 
@@ -177,5 +192,73 @@ describe('Soul', () => {
     await clock.advance(0)
     expect(asked[1].purpose).toBe('talk')
     expect(soul.remembered.diary).toEqual(['JM works late.', 'JM feeds me at noon.'])
+  })
+})
+
+describe('Soul and the quota', () => {
+  it('goes to sleep when every key is used up for a while, and wakes when one is back', async () => {
+    const retryAt = clock.t + 1000 + 20 * 60_000
+    answer = async () => {
+      throw new AllPoolsBusy(retryAt)
+    }
+    soul.start(1000)
+    await clock.advance(1000)
+    expect(minds).toEqual([['asleep', retryAt]])
+    expect(soul.mindState).toEqual({ state: 'asleep', until: retryAt })
+    expect(clock.pending).toEqual([20 * 60_000 + 3000]) // tries again just after, not before
+
+    answer = async () => REPLY
+    await clock.advance(20 * 60_000 + 3000)
+    expect(minds[minds.length - 1]).toEqual(['awake', null])
+    expect(plans).toHaveLength(1)
+  })
+
+  it('spends no request finding out again what it already knows is empty', async () => {
+    quota = {
+      ...OK,
+      level: 'empty',
+      retryAt: clock.t + 1000 + 10 * 60_000,
+      requestsLeft: 0,
+      usablePools: 0
+    }
+    soul.start(1000)
+    await clock.advance(1000)
+    expect(asked).toHaveLength(0)
+    expect(minds[0][0]).toBe('asleep')
+  })
+
+  it('just waits out a short rest without going to bed', async () => {
+    answer = async () => {
+      throw new AllPoolsBusy(clock.t + 20_000)
+    }
+    soul.start(1000)
+    await clock.advance(1000)
+    expect(minds).toEqual([])
+    expect(clock.pending[0]).toBeLessThan(25_000)
+  })
+
+  it('gets drowsy and thinks less often when the quota runs low', async () => {
+    quota = { ...OK, level: 'low', requestsLeft: 30 }
+    soul.start(1000)
+    await clock.advance(1000)
+    expect(minds).toEqual([['drowsy', null]])
+    await clock.advance(6 * 60_000)
+    expect(asked).toHaveLength(1) // would have thought again by now if awake
+    await clock.advance(6 * 60_000)
+    expect(asked).toHaveLength(2)
+  })
+
+  it('naps while offline and looks for the internet again every two minutes', async () => {
+    answer = async () => {
+      throw new GroqOffline()
+    }
+    soul.start(1000)
+    await clock.advance(1000)
+    expect(minds).toEqual([['offline', null]])
+    await clock.advance(2 * 60_000)
+    expect(asked).toHaveLength(2)
+    answer = async () => REPLY
+    await clock.advance(2 * 60_000)
+    expect(minds[minds.length - 1]).toEqual(['awake', null])
   })
 })

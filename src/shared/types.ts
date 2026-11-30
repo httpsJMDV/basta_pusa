@@ -15,6 +15,8 @@ export type AnimName =
   | 'rub' // leaning on the cursor
   | 'eat'
   | 'sulk' // back turned
+  | 'yawn'
+  | 'stretch' // waking up
 
 export interface Point {
   x: number
@@ -122,6 +124,10 @@ export interface CatState {
   laser: boolean
   /** A speech bubble: cat sounds only, shown until `until` (Date.now() ms). */
   say: { text: string; until: number } | null
+  /** Its bed, out while the mind sleeps (no AI quota left, or offline). */
+  bed: { x: number; y: number } | null
+  /** Low on AI quota: slow blinks, yawns, thinks less often. */
+  drowsy: boolean
   /** Goes up by one on every change. */
   seq: number
 }
@@ -146,6 +152,13 @@ export const MOODS = [
   'grumpy'
 ] as const
 export type Mood = (typeof MOODS)[number]
+
+/**
+ * How the AI mind is doing. awake: thinking normally. drowsy: quota running low, thinks less.
+ * asleep: every key and model is used up; the cat sleeps in its bed until the quota comes back.
+ * offline: Groq cannot be reached; the cat sleeps in its bed and the mind keeps checking.
+ */
+export type MindState = 'awake' | 'drowsy' | 'asleep' | 'offline'
 
 // ---------- Meet your pet (first-run setup) ----------
 

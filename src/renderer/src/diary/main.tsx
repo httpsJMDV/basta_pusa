@@ -1,3 +1,4 @@
+import '../ui/fonts'
 import '../ui/theme.css'
 
 import { createRoot } from 'react-dom/client'

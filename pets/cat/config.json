@@ -7,23 +7,116 @@
   "scale": 3,
   "facing": "right",
   "anchor": [0.5, 1],
-  "speed": { "walk": 42, "run": 150 },
+  "speed": {
+    "walk": 42,
+    "run": 150
+  },
   "personality": "A curious orange tabby who wants attention but pretends not to.",
   "sheet": "sprites.png",
   "animations": {
-    "sit": { "row": 0, "frames": 2, "fps": 0.8, "head": [0, -19] },
-    "blink": { "row": 0, "start": 2, "frames": 1, "fps": 1, "head": [0, -19] },
-    "watch": { "row": 0, "start": 3, "frames": 1, "fps": 1, "head": [0, -19] },
-    "walk": { "row": 1, "frames": 4, "fps": 7, "head": [8, -19] },
-    "run": { "row": 1, "frames": 4, "fps": 16, "head": [8, -19] },
-    "sleep": { "row": 2, "frames": 2, "fps": 0.6, "head": [6, -11] },
-    "dangle": { "row": 3, "frames": 1, "fps": 1, "anchor": [0.5, 0.12], "head": [0, -2] },
-    "fall": { "row": 3, "start": 1, "frames": 1, "fps": 1, "head": [0, -23] },
-    "purr": { "row": 4, "frames": 2, "fps": 2.5, "head": [0, -19] },
-    "crouch": { "row": 5, "frames": 2, "fps": 7, "head": [9, -14] },
-    "pounce": { "row": 5, "start": 2, "frames": 1, "fps": 1, "head": [9, -21] },
-    "rub": { "row": 6, "frames": 2, "fps": 2, "head": [8, -19] },
-    "eat": { "row": 7, "frames": 2, "fps": 4, "head": [9, -12], "mouth": [9, -3] },
-    "sulk": { "row": 8, "frames": 2, "fps": 0.7, "head": [0, -19] }
+    "sit": {
+      "row": 0,
+      "frames": 2,
+      "fps": 0.8,
+      "head": [0, -19]
+    },
+    "blink": {
+      "row": 0,
+      "start": 2,
+      "frames": 1,
+      "fps": 1,
+      "head": [0, -19]
+    },
+    "watch": {
+      "row": 0,
+      "start": 3,
+      "frames": 1,
+      "fps": 1,
+      "head": [0, -19]
+    },
+    "walk": {
+      "row": 1,
+      "frames": 4,
+      "fps": 7,
+      "head": [8, -19]
+    },
+    "run": {
+      "row": 1,
+      "frames": 4,
+      "fps": 16,
+      "head": [8, -19]
+    },
+    "sleep": {
+      "row": 2,
+      "frames": 2,
+      "fps": 0.6,
+      "head": [6, -11]
+    },
+    "dangle": {
+      "row": 3,
+      "frames": 1,
+      "fps": 1,
+      "anchor": [0.5, 0.12],
+      "head": [0, -2]
+    },
+    "fall": {
+      "row": 3,
+      "start": 1,
+      "frames": 1,
+      "fps": 1,
+      "head": [0, -23]
+    },
+    "purr": {
+      "row": 4,
+      "frames": 2,
+      "fps": 2.5,
+      "head": [0, -19]
+    },
+    "crouch": {
+      "row": 5,
+      "frames": 2,
+      "fps": 7,
+      "head": [9, -14]
+    },
+    "pounce": {
+      "row": 5,
+      "start": 2,
+      "frames": 1,
+      "fps": 1,
+      "head": [9, -21]
+    },
+    "rub": {
+      "row": 6,
+      "frames": 2,
+      "fps": 2,
+      "head": [8, -19]
+    },
+    "eat": {
+      "row": 7,
+      "frames": 2,
+      "fps": 4,
+      "head": [9, -12],
+      "mouth": [9, -3]
+    },
+    "sulk": {
+      "row": 8,
+      "frames": 2,
+      "fps": 0.7,
+      "head": [0, -19]
+    },
+    "yawn": {
+      "row": 9,
+      "frames": 2,
+      "fps": 1.6,
+      "loop": false,
+      "head": [0, -19]
+    },
+    "stretch": {
+      "row": 10,
+      "frames": 2,
+      "fps": 1.2,
+      "loop": false,
+      "head": [9, -12]
+    }
   }
 }

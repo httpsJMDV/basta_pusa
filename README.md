@@ -71,6 +71,23 @@ The cursor is JM. The cat reacts to it instantly, with no AI involved:
   throwaway folder; `PUSA_OPEN=tour,diary` walks the setup pages with sample answers and opens
   the diary, for checking the windows without clicking.
 
+## What works (Phase 4: quota and sleep)
+
+- **Quota tracking**: every Groq reply carries rate-limit headers; the client keeps what each pool
+  (key x model) has left and skips pools it knows are empty without spending a request.
+- **Drowsy** when every usable pool reports little left: thoughts come 2.5x less often, slow heavy
+  blinks, more yawns and naps.
+- **Asleep in bed** when every pool is used up for a minute or more: a cushion bed appears at the
+  right edge, the cat walks over and curls up in it (z's), and the mind sleeps until the earliest
+  pool frees up. Woken or carried off, it goes back to bed. Food still comes first.
+- **Offline** (Groq cannot be reached on any pool): same bed, and the mind checks every 2 minutes.
+- **Wake-up**: when a thought gets through again the cat does a play-bow stretch and the bed goes.
+- The tray shows the mind: awake (with thoughts left), drowsy, asleep until a time, or offline. The
+  diary notes the nights it ran out. Dev tray: **Pretend quota ran out, 2 min**; dev switch
+   does the same 8 s after start.
+- **Look**: the setup and diary windows now use the same design as JM's portfolio: paper with a
+  gold hatch, Anton and Archivo, slanted gold panels and tags, square buttons with hard shadows.
+
 ## Folders
 
 ```text
