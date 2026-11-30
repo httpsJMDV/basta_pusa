@@ -1,35 +1,25 @@
 @import 'tailwindcss';
 
 /*
- * Pusa's app windows: warm neutrals, near-black ink, and the cat's orange as the only accent.
- * Windows 11's own typeface (Segoe UI Variable) keeps it native and crisp.
+ * Pusa's app windows use the same look as JM's portfolio: white paper with a faint gold hatch,
+ * gold for shapes and big type, near-black ink for text. Anton for the big uppercase titles,
+ * Archivo for everything else. Slanted gold bars and tags, square buttons with hard shadows.
  */
 @theme {
-  --color-canvas: #faf8f5;
-  --color-canvas-deep: #f3efe9;
-  --color-surface: #ffffff;
-  --color-line: #e9e4dc;
-  --color-line-strong: #d8d1c6;
-  --color-ink: #1c1820;
-  --color-muted: #6b6474;
-  --color-faint: #a29ba9;
+  --color-paper: #f6f3ec;
+  --color-paper-2: #ece6d8;
+  --color-card: #fffdf8;
+  --color-ink: #16140f;
+  --color-ink-2: #4a463c;
+  --color-ink-3: #827b6b;
+  --color-gold: #c9a13f; /* shapes and big type only */
+  --color-gold-deep: #7c5e16; /* small gold text, readable on paper */
+  --color-gold-pale: #e8dbb4;
+  --color-rule: rgba(22, 20, 15, 0.14);
+  --color-good: #2f6b3f;
 
-  --color-accent: #e07a2e;
-  --color-accent-strong: #b85a17;
-  --color-accent-soft: #fdf1e6;
-  --color-accent-line: #f1c39b;
-
-  --color-side: #17141c;
-  --color-side-raise: #211d27;
-  --color-side-line: #2e2936;
-  --color-side-text: #f1ecf5;
-  --color-side-muted: #8f8899;
-
-  --color-good: #2f7d57;
-  --color-bad: #b3412e;
-
-  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
-  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Anton', Impact, sans-serif;
+  --font-sans: 'Archivo', system-ui, sans-serif;
   --font-mono: 'Cascadia Mono', Consolas, monospace;
 }
 
@@ -41,63 +31,367 @@ body,
 }
 
 body {
-  background: var(--color-canvas);
+  background-color: var(--color-paper);
+  background-image: repeating-linear-gradient(
+    -60deg,
+    transparent 0 26px,
+    rgba(201, 161, 63, 0.08) 26px 27px
+  );
   color: var(--color-ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 15px;
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
 }
 
-input,
-textarea,
-article {
-  user-select: text;
+/* In the base layer, so the button and text styles below (and Tailwind's) always win. */
+@layer base {
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  input,
+  textarea,
+  article {
+    user-select: text;
+  }
 }
 
 ::selection {
-  background: var(--color-accent-line);
+  background: var(--color-gold);
+  color: var(--color-ink);
 }
 
-/* Thin, quiet scrollbars. */
+:focus-visible {
+  outline: 3px solid var(--color-ink);
+  outline-offset: 3px;
+}
+
 ::-webkit-scrollbar {
   width: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--color-line-strong);
-  border-radius: 10px;
+  background: rgba(22, 20, 15, 0.22);
   border: 3px solid transparent;
   background-clip: content-box;
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+@layer components {
+  /* Small gold label above things. */
+  .eyebrow {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--color-gold-deep);
+  }
+
+  /* Big uppercase title. Its words sit on a gold highlighter band, line by line. */
+  .title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-weight: 400;
+    line-height: 1.08;
+    text-transform: uppercase;
+    letter-spacing: 0.01em;
+  }
+  .title > span {
+    padding: 0 0.12em;
+    background-image: linear-gradient(
+      transparent 48%,
+      var(--color-gold) 48%,
+      var(--color-gold) 90%,
+      transparent 90%
+    );
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+
+  /* Section title in a page: uppercase with a gold underline. */
+  .block-title {
+    display: inline-block;
+    padding-bottom: 0.2rem;
+    border-bottom: 3px solid var(--color-gold);
+    font-family: var(--font-display);
+    font-weight: 400;
+    font-size: 1.45rem;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+
+  /* The opening line of a page. */
+  .lede {
+    padding-left: 0.95rem;
+    border-left: 3px solid var(--color-gold);
+    font-size: 1rem;
+    line-height: 1.55;
+    color: var(--color-ink-2);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    padding: 0.8rem 1.25rem;
+    border: 2px solid var(--color-ink);
+    background: var(--color-paper);
+    box-shadow: 4px 4px 0 var(--color-ink);
+    cursor: pointer;
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transition:
+      transform 0.15s,
+      box-shadow 0.15s;
+  }
+  .btn:hover:not(:disabled) {
+    transform: translate(-2px, -2px);
+    box-shadow: 6px 6px 0 var(--color-ink);
+  }
+  .btn:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 2px 2px 0 var(--color-ink);
+  }
+  .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.4;
+  }
+  .btn--gold {
+    background: var(--color-gold);
+  }
+  .btn--ink {
+    background: var(--color-ink);
+    color: var(--color-paper);
+    box-shadow: 4px 4px 0 var(--color-gold);
+  }
+  .btn--ink:hover:not(:disabled) {
+    box-shadow: 6px 6px 0 var(--color-gold);
+  }
+  .btn--quiet {
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+    color: var(--color-ink-2);
+  }
+  .btn--quiet:hover:not(:disabled) {
+    transform: none;
+    box-shadow: none;
+    color: var(--color-ink);
+    text-decoration: underline;
+    text-decoration-color: var(--color-gold);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
+  }
+
+  /* A pick in a multi-choice list. */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.55em 0.9em;
+    border: 1.5px solid rgba(22, 20, 15, 0.3);
+    background: var(--color-card);
+    cursor: pointer;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    transition:
+      transform 0.12s,
+      box-shadow 0.12s,
+      background 0.12s;
+  }
+  .chip:hover:not(:disabled) {
+    border-color: var(--color-ink);
+  }
+  .chip.is-on {
+    border-color: var(--color-ink);
+    background: var(--color-gold);
+    box-shadow: 3px 3px 0 var(--color-ink);
+  }
+  .chip:disabled:not(.is-on) {
+    cursor: not-allowed;
+    opacity: 0.4;
+  }
+
+  /* A single-choice card: paper card with a gold top edge; picked = ink edge and gold shadow. */
+  .choice {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    padding: 1rem 1.1rem;
+    border: 1px solid rgba(22, 20, 15, 0.16);
+    border-top: 3px solid var(--color-gold);
+    background: var(--color-card);
+    cursor: pointer;
+    text-align: left;
+    transition:
+      transform 0.15s,
+      box-shadow 0.15s;
+  }
+  .choice:hover:not(:disabled) {
+    transform: translateY(-2px);
+    box-shadow: 5px 5px 0 var(--color-gold-pale);
+  }
+  .choice.is-on {
+    border: 2px solid var(--color-ink);
+    border-top-width: 3px;
+    box-shadow: 5px 5px 0 var(--color-gold);
+  }
+  .choice:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  .panel {
+    border: 1px solid rgba(22, 20, 15, 0.16);
+    border-top: 3px solid var(--color-gold);
+    background: var(--color-card);
+  }
+
+  /* Slanted ink tag with gold small text, like the portfolio's menu tags. */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.3rem 0.85rem 0.26rem 0.55rem;
+    background: var(--color-ink);
+    color: var(--color-gold);
+    font-size: 0.62rem;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    clip-path: polygon(0 0, 100% 0, calc(100% - 0.4rem) 100%, 0 100%);
+  }
+  .tag--gold {
+    background: var(--color-gold);
+    color: var(--color-ink);
+  }
+
+  .input {
+    width: 100%;
+    border: 1.5px solid rgba(22, 20, 15, 0.35);
+    background: var(--color-card);
+    padding: 0 0.95rem;
+    color: var(--color-ink);
+    font-size: 0.98rem;
+    outline: none;
+    transition:
+      border-color 0.12s,
+      box-shadow 0.12s;
+  }
+  .input::placeholder {
+    color: var(--color-ink-3);
+  }
+  .input:focus {
+    border-color: var(--color-ink);
+    box-shadow: 4px 4px 0 var(--color-gold);
+  }
+
+  .key {
+    display: inline-block;
+    min-width: 1.7em;
+    padding: 0.18em 0.45em;
+    border: 1.5px solid currentColor;
+    border-radius: 3px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1;
+    text-align: center;
+  }
+
+  /* Small gold diamond marker. */
+  .diamond {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    flex-shrink: 0;
+    rotate: 45deg;
+    background: var(--color-gold);
+    outline: 1.5px solid var(--color-ink);
+  }
+
+  .halftone {
+    background-image: radial-gradient(rgba(22, 20, 15, 0.22) 1.3px, transparent 1.9px);
+    background-size: 11px 11px;
+  }
 }
 
-@keyframes rise {
+/* Content slides in, a row at a time (--i set inline). */
+@keyframes slide-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+    translate: 26px 0;
   }
 }
-.rise {
-  animation: rise 220ms ease-out both;
+.slide-in > * {
+  animation: slide-in 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.slide-in > :nth-child(2) {
+  animation-delay: 50ms;
+}
+.slide-in > :nth-child(3) {
+  animation-delay: 100ms;
+}
+.slide-in > :nth-child(4) {
+  animation-delay: 150ms;
+}
+.slide-in > :nth-child(n + 5) {
+  animation-delay: 200ms;
 }
 
+/* A slanted gold band that sweeps across on every page change. */
 @keyframes sweep {
   from {
-    transform: translateX(-100%);
+    translate: -110% 0;
   }
   to {
-    transform: translateX(260%);
+    translate: 110% 0;
   }
 }
 .sweep {
-  animation: sweep 1.3s ease-in-out infinite;
+  position: absolute;
+  z-index: 30;
+  inset: 0 -25%;
+  background: var(--color-gold);
+  clip-path: polygon(12% 0, 100% 0, 88% 100%, 0 100%);
+  animation: sweep 0.5s cubic-bezier(0.7, 0, 0.3, 1) both;
+  pointer-events: none;
+}
+.sweep::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--color-ink);
+  clip-path: polygon(97.6% 0, 100% 0, 88% 100%, 85.6% 100%);
+}
+
+/* Loading: a gold block that runs back and forth under the title. */
+@keyframes run {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 300% 0;
+  }
+}
+.run {
+  animation: run 1.2s cubic-bezier(0.7, 0, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

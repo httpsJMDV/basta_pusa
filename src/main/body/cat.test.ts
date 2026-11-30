@@ -458,3 +458,69 @@ describe('Cat and its soul', () => {
     expect(cat.doing()).toBe('sleeping')
   })
 })
+
+describe('Cat when the mind runs out', () => {
+  const BED_X = 1920 - 44 - 44 // right edge of the screen, minus its half width twice
+
+  it('walks to its bed and sleeps there until the mind is back', () => {
+    settle()
+    cat.setMind('asleep')
+    expect(cat.current.bed).toEqual({ x: BED_X, y: FLOOR })
+    expect(['walk', 'run']).toContain(cat.current.anim)
+    clock.advance(60_000)
+    expect(cat.current.anim).toBe('sleep')
+    expect(cat.position()).toEqual({ x: BED_X, y: FLOOR })
+    expect(cat.doing()).toBe('sleeping in its bed')
+  })
+
+  it('goes back to bed after being woken or carried off', () => {
+    settle()
+    cat.setMind('asleep')
+    clock.advance(60_000)
+    cat.click()
+    expect(cat.current.anim).toBe('sit')
+    clock.advance(30_000)
+    expect(cat.current.anim).toBe('sleep')
+    expect(cat.position().x).toBe(BED_X)
+
+    cat.grab()
+    cursor = { x: 600, y: 400 }
+    cat.release({ x: 0, y: 0 })
+    clock.advance(60_000)
+    expect(cat.current.anim).toBe('sleep')
+    expect(cat.position().x).toBe(BED_X)
+  })
+
+  it('wakes with a stretch and puts the bed away', () => {
+    settle()
+    cat.setMind('asleep')
+    clock.advance(60_000)
+    cat.setMind('awake')
+    expect(cat.current.anim).toBe('stretch')
+    expect(cat.current.bed).not.toBeNull()
+    clock.advance(2000)
+    expect(cat.current.anim).toBe('sit')
+    expect(cat.current.bed).toBeNull()
+  })
+
+  it('finishes eating before it goes to bed', () => {
+    settle()
+    cat.command('feed')
+    clock.advance(2000)
+    cat.setMind('offline')
+    expect(cat.current.anim).toBe('eat')
+    clock.advance(60_000)
+    expect(cat.current.anim).toBe('sleep')
+    expect(cat.position().x).toBe(BED_X)
+  })
+
+  it('gets drowsy and yawns when the quota runs low', () => {
+    settle()
+    cat.setMind('drowsy')
+    expect(cat.current.drowsy).toBe(true)
+    clock.advance(10_000)
+    expect(states.some((s) => s.anim === 'yawn')).toBe(true)
+    cat.setMind('awake')
+    expect(cat.current.drowsy).toBe(false)
+  })
+})

@@ -40,7 +40,12 @@ const COLORS: Record<string, number> = {
  * A letter grid as pixels `px` wide. With `rim`, a light edge goes round it so it reads on
  * dark wallpapers too. The pivot is the bottom centre.
  */
-export function drawPixels(grid: string[], px: number, rim = false): Graphics {
+export function drawPixels(
+  grid: string[],
+  px: number,
+  rim = false,
+  colors: Record<string, number> = {}
+): Graphics {
   const g = new Graphics()
   const on = (x: number, y: number): boolean => (grid[y]?.[x] ?? '.') !== '.'
   const h = grid.length
@@ -58,7 +63,7 @@ export function drawPixels(grid: string[], px: number, rim = false): Graphics {
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const ch = grid[y][x]
-      if (ch !== '.') g.rect(x * px, y * px, px, px).fill(COLORS[ch] ?? INK)
+      if (ch !== '.') g.rect(x * px, y * px, px, px).fill(colors[ch] ?? COLORS[ch] ?? INK)
     }
   g.pivot.set((w * px) / 2, h * px)
   return g
@@ -303,4 +308,58 @@ function build(text: string): Container {
   box.addChild(g, label)
   box.pivot.set(w / 2, h + tail + 3) // the tail's tip sits on the cat's head
   return box
+}
+
+// A round cushion bed. The back sits behind the cat and the front rim in front of it, so the
+// sleeping cat looks tucked in.
+const BED_BACK = [
+  '..........kkkkkkkkkk..........',
+  '......kkkkrrrrrrrrrrkkkk......',
+  '...kkkrrrrllllllllllrrrrkkk...',
+  '.kkrrrllllllllllllllllllrrrkk.',
+  'krrrllllllllllllllllllllllrrrk'
+]
+const BED_FRONT = [
+  'krrrrrrrrrrrrrrrrrrrrrrrrrrrrk',
+  '.krrhrrrrrrrrrrrrrrrrrrrrhrrk.',
+  '..kkkkkkkkkkkkkkkkkkkkkkkkkk..'
+]
+const BED_COLORS: Record<string, number> = { r: 0x6d5a9e, l: 0xb9a8e0, h: 0xd9cff2 }
+
+/** How far (in art pixels) the cat sinks into the bed: the front rim's height. */
+export const BED_LIFT = BED_FRONT.length
+
+/** The bed, out while the AI mind sleeps. */
+export class BedView {
+  private back: Graphics | null = null
+  private front: Graphics | null = null
+  private px = 0
+
+  constructor(
+    private readonly backLayer: Container,
+    private readonly frontLayer: Container
+  ) {}
+
+  update(bed: Point | null, origin: Point, scale: number): void {
+    if (!bed) return this.destroy()
+    if (!this.back || this.px !== scale) {
+      this.destroy()
+      this.px = scale
+      this.back = drawPixels(BED_BACK, scale, false, BED_COLORS)
+      this.front = drawPixels(BED_FRONT, scale, false, BED_COLORS)
+      this.backLayer.addChildAt(this.back, 0)
+      this.frontLayer.addChildAt(this.front, 0)
+    }
+    const x = bed.x - origin.x
+    const y = bed.y - origin.y
+    this.front!.position.set(x, y)
+    this.back.position.set(x, y - BED_FRONT.length * scale)
+  }
+
+  destroy(): void {
+    this.back?.destroy()
+    this.front?.destroy()
+    this.back = null
+    this.front = null
+  }
 }

@@ -2,6 +2,7 @@ import type {
   Age,
   AnimName,
   Bowl,
+  MindState,
   CatState,
   Mood,
   Motion,
@@ -89,6 +90,8 @@ type Mode =
   | 'rub'
   | 'eat'
   | 'sulk'
+  | 'yawn'
+  | 'stretch'
 
 type FallMotion = Extract<Motion, { kind: 'fall' }>
 
@@ -104,7 +107,9 @@ const EFFORT: Record<Mode, Activity> = {
   fall: 'busy',
   crouch: 'busy',
   pounce: 'busy',
-  sleep: 'sleep'
+  sleep: 'sleep',
+  yawn: 'rest',
+  stretch: 'rest'
 }
 
 /** Reflex settings. Distances in screen pixels, times in ms. */
@@ -161,6 +166,10 @@ export class Cat {
   private soulMood: { mood: Mood; until: number } | null = null
   private saying: { text: string; until: number } | null = null
   private lastSayAt = -Infinity
+  /** The AI mind is out (no quota, or offline): the cat sleeps in its bed. */
+  private mindAsleep = false
+  private drowsy = false
+  private bed: { x: number; y: number } | null = null
 
   constructor(private readonly d: CatDeps) {
     this.stats = d.stats ?? START_STATS
@@ -176,6 +185,8 @@ export class Cat {
       bowl: null,
       laser: false,
       say: null,
+      bed: null,
+      drowsy: false,
       seq: 0
     }
   }
@@ -202,8 +213,11 @@ export class Cat {
       purr: 'purring',
       rub: 'rubbing against the cursor',
       eat: 'eating',
-      sulk: 'sulking'
+      sulk: 'sulking',
+      yawn: 'yawning',
+      stretch: 'stretching'
     }
+    if (this.mode === 'sleep' && this.bed) return 'sleeping in its bed'
     return this.state.laser ? 'playing laser' : words[this.mode]
   }
 
@@ -237,6 +251,27 @@ export class Cat {
     }
     if (this.mode === 'idle' || this.mode === 'walk' || this.mode === 'sulk') return this.decide()
     if (this.mode === 'run' && this.d.now() >= this.followUntil) return this.decide()
+  }
+
+  /**
+   * The AI mind's state. When it runs out (no quota, or offline) the cat goes to its bed and
+   * sleeps until the mind is back, then wakes up with a stretch. Low quota makes it drowsy.
+   */
+  setMind(state: MindState): void {
+    const asleep = state === 'asleep' || state === 'offline'
+    const wasAsleep = this.mindAsleep
+    this.mindAsleep = asleep
+    this.drowsy = state === 'drowsy'
+    if (asleep && !wasAsleep) {
+      this.plan = []
+      const free =
+        ['idle', 'walk', 'sulk', 'yawn'].includes(this.mode) ||
+        (this.mode === 'run' && !this.state.laser)
+      if (!this.state.hidden && free) return this.goToBed()
+    } else if (!asleep && wasAsleep) {
+      return this.wakeFromBed()
+    }
+    this.set(this.state.anim, this.state.motion) // tell the overlays (bed, drowsy)
   }
 
   /** A speech bubble over its head. Cat sounds only; the caller makes sure of that. */
@@ -360,7 +395,7 @@ export class Cat {
     const now = this.d.now()
     if (this.state.laser && now >= this.laserUntil) return this.stopLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
-    if (this.mode === 'crouch') return
+    if (this.mode === 'crouch' || this.mode === 'yawn' || this.mode === 'stretch') return
 
     const here = this.position()
     const s = this.d.world.screenAt(here)
@@ -441,6 +476,7 @@ export class Cat {
   screensChanged(): void {
     if (this.bowl && !this.d.world.contains({ x: this.bowl.x, y: this.bowl.y - 1 }))
       this.setBowl(null)
+    if (this.bed && !this.d.world.contains({ x: this.bed.x, y: this.bed.y - 1 })) this.bed = null
     if (this.mode === 'held') return
     const p = this.position()
     if (!this.d.world.contains({ x: p.x, y: p.y - 1 })) {
@@ -461,6 +497,7 @@ export class Cat {
     if (this.state.laser) return this.idle()
     const s = this.getStats()
     if (this.bowl?.full && s.hunger > 15) return this.goEat()
+    if (this.mindAsleep) return this.goToBed()
     const step = this.plan.shift()
     if (step) return this.runStep(step)
 
@@ -469,15 +506,23 @@ export class Cat {
     const lean = (moods: Mood[], w: number, floor = 0): number =>
       m && moods.includes(m) ? Math.max(w, floor) * 2.5 : w
     const [walkAge, runAge, sleepAge] = AGE_LEAN[this.d.age?.() ?? 'adult']
-    const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep' | 'follow' | 'sulk' | 'beg'>([
-      ['walk', lean(['bored', 'curious'], 3) * walkAge],
-      ['run', lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge],
-      ['sit', lean(['content'], 1.5)],
-      ['sleep', lean(['sleepy'], s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1) * sleepAge],
-      ['follow', lean(['clingy'], s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0, 1)],
-      ['sulk', lean(['sulky', 'grumpy'], s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0, 0.6)],
-      ['beg', lean(['hungry'], s.hunger > TUNING.hungryAt ? 3 : 0)] // goes to JM for food
-    ])
+    // Drowsy (AI quota running low): slower, sleepier, yawning.
+    const [runDrowsy, sleepDrowsy] = this.drowsy ? [0.3, 2.5] : [1, 1]
+    const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep' | 'follow' | 'sulk' | 'beg' | 'yawn'>(
+      [
+        ['walk', lean(['bored', 'curious'], 3) * walkAge],
+        ['run', lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge * runDrowsy],
+        ['sit', lean(['content'], 1.5)],
+        [
+          'sleep',
+          lean(['sleepy'], s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1) * sleepAge * sleepDrowsy
+        ],
+        ['follow', lean(['clingy'], s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0, 1)],
+        ['sulk', lean(['sulky', 'grumpy'], s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0, 0.6)],
+        ['beg', lean(['hungry'], s.hunger > TUNING.hungryAt ? 3 : 0)], // goes to JM for food
+        ['yawn', this.drowsy ? 2 : 0.35]
+      ]
+    )
     switch (choice) {
       case 'walk':
       case 'run':
@@ -492,6 +537,8 @@ export class Cat {
       case 'beg':
         this.chirp('begging')
         return this.comeHere()
+      case 'yawn':
+        return this.yawn()
       default:
         return this.idle()
     }
@@ -646,6 +693,55 @@ export class Cat {
     // Arrive exactly on the target (no rounding drift).
     const at = { x: tx, y: floor }
     this.after(ms, () => (then ? then(at) : this.idle(undefined, at)))
+  }
+
+  // ---------- bed (while the AI mind is out) ----------
+
+  /** Walk to its bed (near the right edge of the screen it is on) and sleep there. */
+  private goToBed(): void {
+    const p = this.position()
+    const s = this.d.world.screenAt(p)
+    const floor = this.d.world.floorY(s)
+    const bedOnThisScreen =
+      this.bed !== null && this.d.world.screenAt({ x: this.bed.x, y: this.bed.y - 1 }).id === s.id
+    if (!bedOnThisScreen) {
+      const [, max] = this.d.world.walkRange(s, this.halfWidth(s))
+      this.bed = { x: max - this.halfWidth(s), y: floor }
+    }
+    const bed = this.bed!
+    this.walkTo(bed.x, Math.abs(bed.x - p.x) > 600, s, () => this.sleepInBed())
+  }
+
+  private sleepInBed(): void {
+    const bed = this.bed
+    if (!bed) return this.idle()
+    this.enter('sleep')
+    this.set('sleep', { kind: 'still', x: bed.x, y: bed.y })
+    // It sleeps until the mind wakes it; this only re-checks now and then.
+    this.after(10 * 60_000, () => this.decide())
+  }
+
+  /** The mind is back: stretch, then carry on. The bed goes away once it is up. */
+  private wakeFromBed(): void {
+    const p = this.position()
+    if (this.mode === 'sleep' && !this.state.hidden) {
+      this.enter('stretch')
+      this.set('stretch', { kind: 'still', x: p.x, y: p.y })
+      this.after(1800, () => {
+        this.bed = null
+        this.idle()
+      })
+      return
+    }
+    this.bed = null
+    this.set(this.state.anim, this.state.motion)
+  }
+
+  private yawn(): void {
+    const p = this.position()
+    this.enter('yawn')
+    this.set('yawn', { kind: 'still', x: p.x, y: p.y })
+    this.after(1800, () => this.idle())
   }
 
   // ---------- pounce ----------
@@ -883,6 +979,8 @@ export class Cat {
       bowl: this.bowl ? { ...this.bowl } : null,
       laser: this.state.laser,
       say: talking ? { ...talking } : null,
+      bed: this.bed ? { ...this.bed } : null,
+      drowsy: this.drowsy,
       seq: this.state.seq + 1
     }
     this.d.emit(this.state)

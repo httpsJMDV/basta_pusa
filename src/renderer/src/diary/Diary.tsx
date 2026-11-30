@@ -1,24 +1,12 @@
 import { Fragment, useEffect, useState } from 'react'
-import type { DiaryEntry, DiaryInfo, Mood } from '../../../shared/types'
+import type { DiaryEntry, DiaryInfo } from '../../../shared/types'
 import { PixelCat } from '../ui/PixelCat'
 
-// The cat's diary: a list of entries on the left, the selected one on the right, with the
-// numbers behind it. The cat writes one entry every three days.
+// The cat's diary, in the portfolio's style: the entries on the left like a menu (the open
+// one on a gold bar), the open entry on the right with its numbers underneath. The cat writes
+// one entry every three days.
 
 const DAY_MS = 24 * 3_600_000
-
-const MOOD_STYLE: Record<Mood, string> = {
-  happy: 'bg-[#e8f4ec] text-[#2f7d57]',
-  clingy: 'bg-[#fdeef0] text-[#b2445a]',
-  playful: 'bg-[#fdf1e6] text-[#b85a17]',
-  sleepy: 'bg-[#ecedf8] text-[#4d5299]',
-  hungry: 'bg-[#fbf3df] text-[#93700f]',
-  sulky: 'bg-[#efedf1] text-[#5b5463]',
-  content: 'bg-[#eaf3f4] text-[#2d6f78]',
-  bored: 'bg-[#f1efec] text-[#6b6474]',
-  curious: 'bg-[#eef3fb] text-[#3a64a8]',
-  grumpy: 'bg-[#f9ebe7] text-[#b3412e]'
-}
 
 const fmtDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 const fmtFull = new Intl.DateTimeFormat('en-US', {
@@ -28,30 +16,21 @@ const fmtFull = new Intl.DateTimeFormat('en-US', {
 })
 const fmtTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
 
-function range(e: DiaryEntry): string {
-  return `${fmtDay.format(e.from)} – ${fmtDay.format(e.to)}`
-}
+const pad = (n: number): string => String(n).padStart(2, '0')
 
-function MoodBadge({ mood }: { mood: Mood }): React.JSX.Element {
-  return (
-    <span
-      className={`inline-flex rounded-full px-2 py-0.5 text-[11.5px] font-semibold capitalize ${MOOD_STYLE[mood]}`}
-    >
-      {mood}
-    </span>
-  )
-}
-
-/** The entry's text, with cat sounds in *asterisks* set apart. */
+/** The entry's text, with cat sounds in *asterisks* on a gold highlighter. */
 function Prose({ text }: { text: string }): React.JSX.Element {
   const parts = text.split(/(\*[^*]{1,30}\*)/g)
   return (
-    <p className="text-[17px] leading-[1.8] text-ink">
+    <p className="text-[1.08rem] leading-[1.85] text-ink">
       {parts.map((part, i) =>
         /^\*[^*]+\*$/.test(part) ? (
-          <em key={i} className="font-medium text-accent-strong">
+          <span
+            key={i}
+            className="bg-[linear-gradient(transparent_55%,var(--color-gold-pale)_55%)] px-0.5 font-bold italic"
+          >
             {part.slice(1, -1)}
-          </em>
+          </span>
         ) : (
           <Fragment key={i}>{part}</Fragment>
         )
@@ -62,9 +41,9 @@ function Prose({ text }: { text: string }): React.JSX.Element {
 
 export function Diary(): React.JSX.Element {
   const [info, setInfo] = useState<DiaryInfo | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
   // The time of the last load: render stays pure, and "next in" updates on each load and focus.
   const [now, setNow] = useState(0)
-  const [selected, setSelected] = useState<string | null>(null)
 
   useEffect(() => {
     const load = (): void =>
@@ -85,78 +64,86 @@ export function Diary(): React.JSX.Element {
     }
   }, [])
 
-  if (!info) return <div className="h-full bg-canvas" />
+  if (!info) return <div className="h-full" />
 
   const entry = info.entries.find((e) => e.id === selected) ?? info.entries[0] ?? null
-
   const nextIn = info.nextAt === null ? null : Math.max(0, info.nextAt - now)
+  const total = info.entries.length
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-[320px] shrink-0 flex-col border-r border-line bg-surface">
-        <header className="border-b border-line px-6 pt-6 pb-5">
-          <div className="flex items-center gap-3">
-            <div className="overflow-hidden rounded-[10px] bg-canvas-deep">
+      {/* ---------- left: the entries, like a menu ---------- */}
+      <aside className="relative flex w-[340px] shrink-0 flex-col overflow-hidden bg-gold">
+        <div className="halftone absolute right-0 bottom-0 h-1/2 w-full [mask-image:radial-gradient(ellipse_at_100%_100%,#000_0%,transparent_70%)]" />
+        <header className="relative z-10 px-7 pt-7 pb-5">
+          <div className="flex items-end gap-4">
+            <div className="bg-paper p-1.5 [filter:drop-shadow(5px_5px_0_#16140f)]">
               <PixelCat anim="sit" scale={2} />
             </div>
             <div className="min-w-0">
-              <h1 className="truncate font-display text-[19px] leading-tight font-semibold">
-                {info.name}&apos;s diary
+              <span className="tag">Diary</span>
+              <h1 className="mt-2 truncate font-display text-[2.1rem] leading-none tracking-[0.02em] uppercase">
+                {info.name}
               </h1>
-              <p className="mt-0.5 text-[12.5px] text-muted">
-                {info.entries.length} {info.entries.length === 1 ? 'entry' : 'entries'}
-                {nextIn !== null && (
-                  <>
-                    {' '}
-                    · next in{' '}
-                    {nextIn < DAY_MS ? 'less than a day' : `${Math.ceil(nextIn / DAY_MS)} days`}
-                  </>
-                )}
-              </p>
             </div>
           </div>
+          <p className="mt-4 text-[0.7rem] font-bold tracking-[0.14em] text-ink/75 uppercase">
+            {total} {total === 1 ? 'entry' : 'entries'}
+            {nextIn !== null && (
+              <>
+                {' '}
+                · next in{' '}
+                {nextIn < DAY_MS ? 'less than a day' : `${Math.ceil(nextIn / DAY_MS)} days`}
+              </>
+            )}
+          </p>
         </header>
 
-        <div className="flex-1 overflow-y-auto p-3">
-          {info.entries.length === 0 ? (
-            <p className="px-3 py-4 text-[13px] leading-relaxed text-muted">No entries yet.</p>
+        <nav className="relative z-10 flex-1 overflow-y-auto border-t-2 border-ink px-4 py-4">
+          {total === 0 ? (
+            <p className="px-3 text-[0.85rem] leading-relaxed text-ink/80">
+              No entries yet. The first one arrives after three days together.
+            </p>
           ) : (
             info.entries.map((e, i) => {
               const on = e.id === entry?.id
+              const number = total - i
               return (
                 <button
                   key={e.id}
                   onClick={() => setSelected(e.id)}
-                  className={`relative mb-1 w-full rounded-[12px] px-4 py-3 text-left transition-colors ${
-                    on ? 'bg-accent-soft' : 'hover:bg-canvas'
+                  className={`relative mb-2 block w-full px-4 py-3 text-left transition-transform ${
+                    on
+                      ? 'bg-paper [filter:drop-shadow(5px_5px_0_#16140f)]'
+                      : 'hover:translate-x-1 hover:bg-paper/40'
                   }`}
                 >
-                  {on && (
-                    <span className="absolute top-3 bottom-3 left-0 w-[3px] rounded-full bg-accent" />
-                  )}
-                  <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-faint">
-                    <span>
-                      Entry {info.entries.length - i} · {range(e)}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="tag">Entry {pad(number)}</span>
+                    <span className="text-[0.66rem] font-bold tracking-[0.12em] text-ink/70 uppercase">
+                      {fmtDay.format(e.from)} – {fmtDay.format(e.to)}
                     </span>
-                    <MoodBadge mood={e.mood} />
                   </div>
-                  <div className="mt-1 truncate text-[14px] font-semibold">{e.title}</div>
-                  <div className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-muted">
+                  <div className="mt-2 font-display text-[1.25rem] leading-tight tracking-[0.02em] uppercase">
+                    {e.title}
+                  </div>
+                  <div className="mt-1 line-clamp-2 text-[0.8rem] leading-snug text-ink/75">
                     {e.text.replace(/\*/g, '')}
                   </div>
                 </button>
               )
             })
           )}
-        </div>
+        </nav>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto bg-canvas">
+      {/* ---------- right: the open entry ---------- */}
+      <main className="relative min-w-0 flex-1 overflow-y-auto">
         {entry ? (
           <Entry
             key={entry.id}
             entry={entry}
-            number={info.entries.length - info.entries.indexOf(entry)}
+            number={total - info.entries.indexOf(entry)}
             name={info.name}
           />
         ) : (
@@ -185,65 +172,64 @@ function Entry({
     ['Tossed', `${s.tosses}×`],
     ['Cursor catches', `${s.catches}`],
     ['Laser games', `${s.laserGames}`],
-    ['You were active', `${s.activeHours} h`],
-    ['Late nights', `${s.lateNightHours} h`]
+    ['You were on', `${s.activeHours} h`],
+    ['After midnight', `${s.lateNightHours} h`]
   ]
   return (
-    <article className="rise mx-auto max-w-[680px] px-10 pt-12 pb-16">
-      <div className="text-[12px] font-semibold tracking-[0.1em] text-accent-strong uppercase">
-        Entry {number}
-        <span className="ml-2 font-medium tracking-normal text-faint normal-case">
-          {fmtDay.format(entry.from)} – {fmtFull.format(entry.to)}
-        </span>
-      </div>
-      <h2 className="mt-2 font-display text-[32px] leading-tight font-semibold tracking-[-0.015em]">
-        {entry.title}
-      </h2>
-      <div className="mt-3 flex items-center gap-2.5 text-[12.5px] text-muted">
-        <MoodBadge mood={entry.mood} />
-        <span>
-          Written by {name} on {fmtDay.format(entry.writtenAt)} at {fmtTime.format(entry.writtenAt)}
-        </span>
-      </div>
+    <article className="relative mx-auto max-w-[720px] px-12 pt-12 pb-16">
+      {/* Giant outlined entry number behind the title, like the portfolio's menu details. */}
+      <span className="pointer-events-none absolute top-2 right-8 font-display text-[11rem] leading-none text-transparent select-none [-webkit-text-stroke:2px_rgba(201,161,63,0.45)]">
+        {pad(number)}
+      </span>
 
-      <div className="mt-8">
-        <Prose text={entry.text} />
-      </div>
-
-      <div className="mt-12 border-t border-line pt-8">
-        <h3 className="text-[12px] font-semibold tracking-[0.1em] text-faint uppercase">
-          Those days in numbers
-        </h3>
-        <div className="mt-4 grid grid-cols-4 gap-3">
-          {numbers.map(([label, value]) => (
-            <div
-              key={label}
-              className="rounded-[12px] border border-line bg-surface px-4 py-3 shadow-sm"
-            >
-              <div className="font-display text-[20px] font-semibold">{value}</div>
-              <div className="mt-0.5 text-[12px] text-muted">{label}</div>
-            </div>
-          ))}
+      <div className="slide-in relative">
+        <span className="eyebrow">
+          Entry {pad(number)} · {fmtDay.format(entry.from)} – {fmtFull.format(entry.to)}
+        </span>
+        <h2 className="title mt-3 text-[3rem]">
+          <span>{entry.title}</span>
+        </h2>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <span className="tag">Feeling {entry.mood}</span>
+          <span className="text-[0.7rem] font-bold tracking-[0.14em] text-ink-2 uppercase">
+            Written by {name} · {fmtDay.format(entry.writtenAt)}, {fmtTime.format(entry.writtenAt)}
+          </span>
         </div>
-        {s.topApps.length > 0 && (
-          <div className="mt-6 rounded-[12px] border border-line bg-surface px-5 py-4 shadow-sm">
-            <div className="text-[12.5px] font-semibold">Where your time went</div>
-            <div className="mt-3 space-y-2.5">
-              {s.topApps.map((a) => (
-                <div key={a.app} className="flex items-center gap-3 text-[13px]">
-                  <span className="w-28 shrink-0 truncate">{a.app}</span>
-                  <span className="h-2 flex-1 overflow-hidden rounded-full bg-canvas-deep">
-                    <span
-                      className="block h-full rounded-full bg-accent"
-                      style={{ width: `${(a.hours / maxApp) * 100}%` }}
-                    />
-                  </span>
-                  <span className="w-12 shrink-0 text-right text-muted">{a.hours} h</span>
-                </div>
-              ))}
-            </div>
+
+        <div className="mt-8 border-l-[3px] border-gold pl-6">
+          <Prose text={entry.text} />
+        </div>
+
+        <section className="mt-12">
+          <h3 className="block-title">Those days in numbers</h3>
+          <div className="mt-5 grid grid-cols-4 gap-3">
+            {numbers.map(([label, value]) => (
+              <div key={label} className="panel px-4 py-3">
+                <span className="eyebrow text-[0.6rem]">{label}</span>
+                <div className="mt-1 font-display text-[1.7rem] leading-none">{value}</div>
+              </div>
+            ))}
           </div>
-        )}
+          {s.topApps.length > 0 && (
+            <div className="panel mt-4 px-5 py-4">
+              <span className="eyebrow">Where your time went</span>
+              <div className="mt-3 space-y-3">
+                {s.topApps.map((a) => (
+                  <div key={a.app} className="grid grid-cols-[8rem_1fr_3.5rem] items-center gap-3">
+                    <span className="tag w-fit max-w-full truncate">{a.app}</span>
+                    <span className="h-3 border-[1.5px] border-ink bg-card">
+                      <span
+                        className="block h-full bg-gold"
+                        style={{ width: `${(a.hours / maxApp) * 100}%` }}
+                      />
+                    </span>
+                    <span className="text-right font-display text-[1.05rem]">{a.hours} h</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
       </div>
     </article>
   )
@@ -255,23 +241,20 @@ function Empty({ info, now }: { info: DiaryInfo; now: number }): React.JSX.Eleme
   const done = Math.min(1, Math.max(0, (now - start) / (next - start)))
   const day = Math.min(3, Math.floor((now - start) / DAY_MS) + 1)
   return (
-    <div className="rise flex h-full flex-col items-center justify-center px-10 text-center">
-      <div className="rounded-[16px] bg-canvas-deep px-6 pt-4">
+    <div className="slide-in flex h-full flex-col items-start justify-center px-14">
+      <div className="[filter:drop-shadow(10px_8px_0_#c9a13f)]">
         <PixelCat anim="sleep" scale={5} />
       </div>
-      <h2 className="mt-6 font-display text-[24px] font-semibold">No entries yet</h2>
-      <p className="mt-2 max-w-[420px] text-[14.5px] leading-relaxed text-muted">
+      <span className="eyebrow mt-8">Day {day} of 3</span>
+      <h2 className="title mt-3 text-[3rem]">
+        <span>No entries yet</span>
+      </h2>
+      <p className="lede mt-5 max-w-[440px]">
         Every three days {info.name} writes one page about what you both got up to. The first page
-        arrives on <span className="font-semibold text-ink">{fmtFull.format(next)}</span>.
+        arrives on <span className="font-bold text-ink">{fmtFull.format(next)}</span>.
       </p>
-      <div className="mt-6 w-[280px]">
-        <div className="h-1.5 overflow-hidden rounded-full bg-canvas-deep">
-          <div
-            className="h-full rounded-full bg-accent"
-            style={{ width: `${Math.max(4, done * 100)}%` }}
-          />
-        </div>
-        <div className="mt-2 text-[12px] text-faint">Day {day} of 3</div>
+      <div className="mt-7 h-3 w-[320px] border-2 border-ink bg-card">
+        <div className="h-full bg-gold" style={{ width: `${Math.max(4, done * 100)}%` }} />
       </div>
     </div>
   )

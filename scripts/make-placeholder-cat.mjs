@@ -43,6 +43,13 @@ const HEAD_HAPPY = HEAD.map((row, i) => (i === 4 ? 'kookoookook' : i === 5 ? 'ko
 // Eyes turned to the side it faces, for watching the cursor
 const HEAD_LOOK = HEAD.map((row, i) => (i === 4 || i === 5 ? 'koookoookok' : row))
 // Seen from behind, for sulking
+// Yawning: eyes shut, mouth opening wide (two frames).
+const HEAD_YAWN_A = HEAD.map((row, i) =>
+  i === 4 ? 'koooooooook' : i === 5 ? 'kokkoookkok' : i === 7 ? '.kowkpkwok.' : row
+)
+const HEAD_YAWN_B = HEAD.map((row, i) =>
+  i === 4 ? 'koooooooook' : i === 5 ? 'kokkoookkok' : i === 7 ? '.kokpppkok.' : row
+)
 const HEAD_BACK = [
   '.k.......k.',
   'kok.....kok',
@@ -263,6 +270,21 @@ function pounce() {
   return outline(f)
 }
 
+/** Waking up: a long play-bow stretch, front paws flat out, rear up, tail high. */
+function stretch(i) {
+  const f = blank()
+  const rear = WALK_BODY.map((row) => row.slice(0, 9))
+  const front = WALK_BODY.map((row) => row.slice(7))
+  stamp(f, leg('d', 'c', false), 9, 17)
+  stamp(f, i ? WALK_TAIL_B : WALK_TAIL_A, 1, 2)
+  stamp(f, rear, 6, 11)
+  stamp(f, front, 13, 14)
+  stamp(f, leg('o', 'w', false), 7, 17)
+  stamp(f, ['ooooooww', 'ooooooww'], 19 + i, 20)
+  stamp(f, HEAD_BLINK, 21, 12)
+  return outline(f)
+}
+
 /** Standing side-on; `head` and `headAt` change for rubbing and eating. */
 function stand({ head = HEAD, headAt = [19, 5], lean = 0, tail = WALK_TAIL_A } = {}) {
   const f = blank()
@@ -354,7 +376,9 @@ const SHEET = [
     stand({ head: HEAD_HAPPY, headAt: [20, 6], lean: 1, tail: WALK_TAIL_B })
   ],
   [stand({ head: HEAD_BLINK, headAt: [20, 12] }), stand({ head: HEAD_BLINK, headAt: [20, 13] })],
-  [sulk(0), sulk(1)]
+  [sulk(0), sulk(1)],
+  [sit({ head: HEAD_YAWN_A }), sit({ head: HEAD_YAWN_B })],
+  [stretch(0), stretch(1)]
 ]
 
 // ---------- PNG ----------

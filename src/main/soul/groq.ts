@@ -1,7 +1,8 @@
 // Groq's free plan through its OpenAI-compatible chat API. Two free accounts (two keys) times a
-// few models give separate quota pools; a request walks down them in order and skips any pool
-// that recently said "rate limited". Phase 4 adds reading the remaining quota from every reply
-// and putting the cat to bed when every pool is empty.
+// few models give separate quota pools. Every reply carries rate-limit headers, so the client
+// always knows roughly what each pool has left: a request walks down the pools in order, skips
+// any pool it knows is empty (without spending a request to find out), and reports when every
+// pool is empty so the cat can go to bed until the first one refills.
 
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions'
 
@@ -40,6 +41,31 @@ interface Pool {
   model: string
 }
 
+/** What one pool (a key on a model) has left, as Groq last told us. */
+interface PoolQuota {
+  limitRequests?: number
+  remainingRequests?: number
+  /** When the next request frees up (Groq refills a little at a time through the day). */
+  requestsFreeAt?: number
+  remainingTokens?: number
+  tokensFreeAt?: number
+  /** Do not use before this: rate limited, bad key, or the model refused. */
+  restUntil?: number
+  seenAt?: number
+}
+
+export type QuotaLevel = 'ok' | 'low' | 'empty'
+
+export interface QuotaStatus {
+  level: QuotaLevel
+  /** When at least one pool is free again (only when empty). */
+  retryAt: number | null
+  /** Requests left across the pools Groq has told us about, or null before the first reply. */
+  requestsLeft: number | null
+  usablePools: number
+  totalPools: number
+}
+
 export class GroqError extends Error {
   constructor(
     message: string,
@@ -51,10 +77,17 @@ export class GroqError extends Error {
   }
 }
 
-/** Every pool is resting; the earliest one is free again at `retryAt`. */
+/** Every pool is used up or resting; the earliest one is free again at `retryAt`. */
 export class AllPoolsBusy extends Error {
   constructor(readonly retryAt: number) {
-    super('All Groq keys and models are resting')
+    super('All Groq keys and models are used up for now')
+  }
+}
+
+/** Groq could not be reached at all (no internet, DNS, timeouts) on any pool. */
+export class GroqOffline extends Error {
+  constructor() {
+    super('Groq cannot be reached')
   }
 }
 
@@ -72,8 +105,16 @@ export function parseDuration(v: string | null): number | null {
   return found ? Math.round(ms) : null
 }
 
+/** Tokens one request may use; a pool with fewer left this minute is skipped until it refills. */
+const TOKENS_NEEDED = 1500
+/** Below this share of the daily requests (or this many), the mind is "low" and slows down. */
+const LOW_SHARE = 0.05
+const LOW_FLOOR = 40
+/** Remaining counts older than this are too stale to call the mind low. */
+const FRESH_MS = 15 * 60_000
+
 export class Groq {
-  private restUntil = new Map<string, number>()
+  private quota = new Map<string, PoolQuota>()
 
   constructor(
     private readonly keys: string[],
@@ -99,29 +140,140 @@ export class Groq {
   async chat(purpose: Purpose, req: ChatRequest): Promise<string> {
     if (!this.hasKeys) throw new GroqError('No Groq key yet', 401)
     let lastError: unknown = null
+    let tried = 0
+    let unreachable = 0
     for (const pool of this.pools(purpose)) {
-      const id = poolId(pool)
-      if ((this.restUntil.get(id) ?? 0) > this.now()) continue
+      if (this.freeAt(pool) > this.now()) continue
+      tried++
       try {
         return await this.send(pool, req)
       } catch (err) {
         lastError = err
-        if (!(err instanceof GroqError)) continue // network trouble: try the next pool
+        if (!(err instanceof GroqError)) {
+          unreachable++ // network trouble: try the next pool
+          continue
+        }
+        const q = this.entry(pool)
         if (err.status === 429) {
-          this.restUntil.set(id, this.now() + (err.retryAfterMs ?? 60_000))
+          q.restUntil = this.now() + (err.retryAfterMs ?? 60_000)
         } else if (err.status === 401 || err.status === 403) {
           // A bad key: rest every pool on it for a while.
-          for (const p of this.pools(purpose).filter((p) => p.keyIndex === pool.keyIndex))
-            this.restUntil.set(poolId(p), this.now() + 10 * 60_000)
+          for (const p of this.allPools().filter((p) => p.keyIndex === pool.keyIndex))
+            this.entry(p).restUntil = this.now() + 10 * 60_000
         } else if (err.status === 400 || err.status === 404) {
           // This model refuses the request (or is gone): skip it for a while.
-          this.restUntil.set(id, this.now() + 30 * 60_000)
+          q.restUntil = this.now() + 30 * 60_000
         }
       }
     }
-    const resting = this.pools(purpose).map((p) => this.restUntil.get(poolId(p)) ?? 0)
-    if (resting.every((t) => t > this.now())) throw new AllPoolsBusy(Math.min(...resting))
+    if (tried > 0 && unreachable === tried) throw new GroqOffline()
+    const free = this.pools(purpose).map((p) => this.freeAt(p))
+    if (free.every((t) => t > this.now())) throw new AllPoolsBusy(Math.min(...free))
     throw lastError instanceof Error ? lastError : new Error('Groq request failed')
+  }
+
+  /** How the quota looks for a purpose: fine, running low, or empty until `retryAt`. */
+  status(purpose: Purpose = 'think'): QuotaStatus {
+    const now = this.now()
+    const pools = this.pools(purpose)
+    const usable = pools.filter((p) => this.freeAt(p) <= now)
+    if (pools.length > 0 && usable.length === 0) {
+      return {
+        level: 'empty',
+        retryAt: Math.min(...pools.map((p) => this.freeAt(p))),
+        requestsLeft: 0,
+        usablePools: 0,
+        totalPools: pools.length
+      }
+    }
+    // Pools never used yet are full as far as we know, so the mind is only low once every
+    // usable pool has recently reported that little is left.
+    let left = 0
+    let limit = 0
+    let allKnown = usable.length > 0
+    let anyKnown = false
+    for (const p of usable) {
+      const q = this.quota.get(poolId(p))
+      if (q?.remainingRequests === undefined || q.limitRequests === undefined) {
+        allKnown = false
+        continue
+      }
+      anyKnown = true
+      left += q.remainingRequests
+      limit += q.limitRequests
+      if (now - (q.seenAt ?? 0) > FRESH_MS) allKnown = false
+    }
+    const low = allKnown && left < Math.max(LOW_FLOOR, limit * LOW_SHARE)
+    return {
+      level: low ? 'low' : 'ok',
+      retryAt: null,
+      requestsLeft: anyKnown ? left : null,
+      usablePools: usable.length,
+      totalPools: pools.length
+    }
+  }
+
+  /** Developer only: pretend every pool is used up for a while, to see the cat go to bed. */
+  simulateEmpty(ms: number): void {
+    for (const p of this.allPools()) this.entry(p).restUntil = this.now() + ms
+  }
+
+  // ---------- inside ----------
+
+  private allPools(): Pool[] {
+    return [...this.pools('think'), ...this.pools('talk')].filter(
+      (p, i, all) => all.findIndex((o) => poolId(o) === poolId(p)) === i
+    )
+  }
+
+  private entry(pool: Pool): PoolQuota {
+    const id = poolId(pool)
+    let q = this.quota.get(id)
+    if (!q) this.quota.set(id, (q = {}))
+    return q
+  }
+
+  /** When this pool can take a request again (now or earlier if it can right away). */
+  private freeAt(pool: Pool): number {
+    const q = this.quota.get(poolId(pool))
+    if (!q) return 0
+    let at = q.restUntil ?? 0
+    if (q.remainingRequests === 0 && q.requestsFreeAt) at = Math.max(at, q.requestsFreeAt)
+    if (q.remainingTokens !== undefined && q.remainingTokens < TOKENS_NEEDED && q.tokensFreeAt)
+      at = Math.max(at, q.tokensFreeAt)
+    return at
+  }
+
+  /** Reads Groq's rate-limit headers; they come with every answer, good or bad. */
+  private observe(pool: Pool, headers: Headers): void {
+    const num = (name: string): number | undefined => {
+      const v = headers.get(name)
+      const n = v === null ? NaN : Number(v)
+      return Number.isFinite(n) ? n : undefined
+    }
+    const now = this.now()
+    const q = this.entry(pool)
+    const limitRequests = num('x-ratelimit-limit-requests')
+    const remainingRequests = num('x-ratelimit-remaining-requests')
+    const remainingTokens = num('x-ratelimit-remaining-tokens')
+    if (
+      limitRequests === undefined &&
+      remainingRequests === undefined &&
+      remainingTokens === undefined
+    )
+      return
+    if (limitRequests !== undefined) q.limitRequests = limitRequests
+    if (remainingRequests !== undefined) {
+      q.remainingRequests = remainingRequests
+      const wait = parseDuration(headers.get('x-ratelimit-reset-requests'))
+      q.requestsFreeAt = wait === null ? undefined : now + wait
+    }
+    if (remainingTokens !== undefined) {
+      q.remainingTokens = remainingTokens
+      const wait = parseDuration(headers.get('x-ratelimit-reset-tokens'))
+      q.tokensFreeAt = wait === null ? undefined : now + wait
+    }
+    q.seenAt = now
   }
 
   private async send(pool: Pool, req: ChatRequest): Promise<string> {
@@ -143,6 +295,7 @@ export class Groq {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(20_000)
     })
+    this.observe(pool, res.headers)
     if (!res.ok) {
       const wait =
         parseDuration(res.headers.get('retry-after')) ??
