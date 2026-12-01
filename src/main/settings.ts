@@ -49,7 +49,8 @@ export class Settings {
       prefs: {
         sounds: saved?.prefs?.sounds !== false,
         mischief: saved?.prefs?.mischief !== false,
-        skin: isSkinChoice(saved?.prefs?.skin) ? saved.prefs.skin : 'classic'
+        skin: isSkinChoice(saved?.prefs?.skin) ? saved.prefs.skin : 'classic',
+        startWithWindows: saved?.prefs?.startWithWindows !== false
       }
     }
   }

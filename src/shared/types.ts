@@ -330,6 +330,8 @@ export interface Prefs {
   mischief: boolean
   /** Its look: a skin (an outfit), or 'seasonal' to change with the date. */
   skin: SkinChoice
+  /** Opens when Windows starts (the installed app only). */
+  startWithWindows: boolean
 }
 
 // ---------- Talking to the cat (voice or typing) ----------
@@ -404,6 +406,7 @@ export interface MenuData {
   sounds: boolean
   mischief: boolean
   skin: SkinChoice
+  startWithWindows: boolean
   hasProfile: boolean
   /** Developer items are shown. */
   dev: boolean
@@ -422,6 +425,7 @@ export type MenuAction =
   | { do: 'hidden'; on: boolean }
   | { do: 'sounds'; on: boolean }
   | { do: 'mischief'; on: boolean }
+  | { do: 'startup'; on: boolean }
   | { do: 'diary' }
   | { do: 'setup' }
   | { do: 'think' }
