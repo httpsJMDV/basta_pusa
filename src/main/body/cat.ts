@@ -130,6 +130,7 @@ type Mode =
   | 'roll'
   | 'dance'
   | 'jump'
+  | 'climb'
 
 type FallMotion = Extract<Motion, { kind: 'fall' }>
 
@@ -150,7 +151,8 @@ const EFFORT: Record<Mode, Activity> = {
   stretch: 'rest',
   roll: 'active',
   dance: 'active',
-  jump: 'busy'
+  jump: 'busy',
+  climb: 'busy'
 }
 
 /** Reflex settings. Distances in screen pixels, times in ms. */
@@ -183,6 +185,8 @@ export const TUNING = {
   exploreChance: 0.35,
   /** Less than this much of it showing: it is hidden inside a window. */
   insideBelow: 0.15,
+  /** Climbing the side of the screen, compared with its walking speed (cats climb fast). */
+  climbSpeed: 2.2,
   /** Between pranks; after knocking a window down, when it brings it back; a video's pause. */
   mischiefCooldown: [8 * 60_000, 18 * 60_000],
   mischiefChance: 0.3,
@@ -284,7 +288,8 @@ export class Cat {
       stretch: 'stretching',
       roll: 'rolling over',
       dance: 'dancing',
-      jump: 'jumping'
+      jump: 'jumping',
+      climb: 'climbing the side of the screen'
     }
     if (this.paused) return 'watching the video it paused'
     if (this.mode === 'sleep' && this.bed) return 'sleeping in its bed'
@@ -473,7 +478,7 @@ export class Cat {
     const now = this.d.now()
     if (this.state.laser && now >= this.laserUntil) return this.stopLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
-    if (['crouch', 'yawn', 'stretch', 'roll', 'dance', 'jump'].includes(this.mode)) return
+    if (['crouch', 'yawn', 'stretch', 'roll', 'dance', 'jump', 'climb'].includes(this.mode)) return
     if (this.inside) return // hidden in a window: it cannot see the cursor
 
     const here = this.position()
@@ -528,7 +533,7 @@ export class Cat {
     if (this.state.hidden) return
     if (c === 'laser') return this.toggleLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
-    if (this.mode === 'crouch' || this.mode === 'jump') return
+    if (this.mode === 'crouch' || this.mode === 'jump' || this.mode === 'climb') return
     switch (c) {
       case 'feed':
         return this.feed()
@@ -619,6 +624,26 @@ export class Cat {
     const wasInside = this.inside
     this.set(this.state.anim, this.state.motion) // new cover for the overlays
     if (wasInside && !this.inside && this.mode !== 'sleep') this.chirp('woken')
+  }
+
+  /** Developers only: climb to the highest line that reaches a side of the screen, if any. */
+  devClimb(): boolean {
+    const g = this.groundAt()
+    if (!g || this.mode === 'held') return false
+    const half = this.half()
+    const target = this.d.world
+      .openLedges(half * 2.4)
+      .filter((l) => !sameLedge(l, g.ledge) && this.wallBeside(l, g) !== 0 && l.y < g.y - 60)
+      // The side nearer the cat first, then the highest line on it.
+      .sort((a, b) => {
+        const p = this.position().x
+        const da = Math.abs(p - (this.wallBeside(a, g) > 0 ? a.x1 : a.x0))
+        const db = Math.abs(p - (this.wallBeside(b, g) > 0 ? b.x1 : b.x0))
+        return Math.abs(da - db) > 400 ? da - db : a.y - b.y
+      })[0]
+    if (!target) return false
+    this.climbTo(target, this.wallBeside(target, g) as 1 | -1)
+    return true
   }
 
   // ---------- its own choices ----------
@@ -883,11 +908,65 @@ export class Cat {
       const rise = g.y - l.y
       if (rise > 30 && rise <= TUNING.jumpUp && across <= TUNING.jumpAcross)
         options.push([() => this.jumpTo(l), 3])
+      // Too high to jump, but it reaches the side of the screen: climb up the side.
+      const wall = this.wallBeside(l, g)
+      if (wall !== 0 && rise > TUNING.jumpUp * 0.6) options.push([() => this.climbTo(l, wall), 2])
     }
     if (g.ledge) options.push([() => this.hopDown(this.d.random() < 0.5 ? -1 : 1), 2])
     if (options.length === 0) return false
     this.pick(options)()
     return true
+  }
+
+  /**
+   * Which side of the screen (1 right, -1 left) both the ledge and the ground it stands on
+   * reach, so it can climb from one to the other; 0 when there is none.
+   */
+  private wallBeside(l: Ledge, g: Ground): 1 | -1 | 0 {
+    const s = this.d.world.screenAt({ x: (l.x0 + l.x1) / 2, y: l.y })
+    if (s.id !== this.d.world.screenAt(this.position()).id) return 0
+    const left = s.workArea.x
+    const right = left + s.workArea.width
+    const half = this.halfWidth(s)
+    // A line stopping a little short of the side (a scrollbar, a margin) is a short step away.
+    if (l.x1 >= right - half && g.max >= right - half - 6) return 1
+    if (l.x0 <= left + half && g.min <= left + half + 6) return -1
+    return 0
+  }
+
+  /** Walk to the side of the screen, climb up it, and step onto the ledge at the top. */
+  private climbTo(target: Ledge, side: 1 | -1): void {
+    const p = this.position()
+    const g = this.groundAt(p)
+    if (!g) return this.fallFrom(p, 0, 0)
+    const s = this.d.world.screenAt(p)
+    const half = this.halfWidth(s)
+    const wallX = side > 0 ? s.workArea.x + s.workArea.width : s.workArea.x
+    const foot = side > 0 ? g.max : g.min
+    this.walkTo(foot, Math.abs(foot - p.x) > 400, (at) => {
+      // Clinging to the side, body upright, its middle where its feet were.
+      const from = at.y - half
+      const to = target.y - half
+      const speed = this.d.pet.speed.walk * TUNING.climbSpeed
+      const ms = (Math.max(0, from - to) / speed) * 1000
+      const now = this.d.now()
+      this.enter('climb')
+      this.set(
+        'climb',
+        { kind: 'line', x: wallX, y: from, vx: 0, vy: -speed, t0: now, t1: now + ms },
+        side
+      )
+      this.after(ms, () => {
+        // Over the top, if the ledge is still there; otherwise it lets go.
+        const now = this.d.world.ledges().find((l) => sameLedge(l, target))
+        if (!now) return this.fallFrom({ x: wallX - side * half, y: to + half }, -side * 120, 0)
+        const lg = ledgeGround(now, half)
+        const step = { x: clamp(wallX - side * half * 1.2, lg.min, lg.max), y: now.y }
+        this.enter('idle')
+        this.set('sit', { kind: 'still', x: step.x, y: step.y }, side > 0 ? -1 : 1)
+        this.after(this.rand(2500, 6000), () => this.decide())
+      })
+    })
   }
 
   /** Walk under (or as close as it can to) a ledge above, crouch, and jump up onto it. */
@@ -1241,7 +1320,10 @@ export class Cat {
     if (!bowl?.full) return this.idle()
     const p = this.position()
     // A bowl left somewhere it is not (another window, the floor below): bring it over.
-    if (Math.abs(bowl.y - p.y) > 3) return this.feed()
+    if (Math.abs(bowl.y - p.y) > 3) {
+      if (!this.groundAt(p)) return this.settle() // in the air or on a wall: land first
+      return this.feed()
+    }
     const s = this.d.world.screenAt({ x: bowl.x, y: bowl.y - 1 })
     const side: 1 | -1 = bowl.x >= p.x ? 1 : -1
     const spot = bowl.x - side * mouthReach(this.d.pet) * this.scale(s)

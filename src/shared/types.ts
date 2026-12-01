@@ -19,6 +19,7 @@ export type AnimName =
   | 'stretch' // waking up
   | 'roll' // belly up, the trick
   | 'dance'
+  | 'climb' // up the side of the screen; without art of its own, the walk turned on its side
 
 export interface Point {
   x: number
@@ -103,7 +104,8 @@ export interface PetBundle {
  */
 export type Motion =
   | { kind: 'still'; x: number; y: number }
-  | { kind: 'line'; x: number; y: number; vx: number; t0: number; t1: number }
+  /** Walking (vx), or climbing a wall (vy, up is negative). */
+  | { kind: 'line'; x: number; y: number; vx: number; vy?: number; t0: number; t1: number }
   | {
       kind: 'fall'
       x: number

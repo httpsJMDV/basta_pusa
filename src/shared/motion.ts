@@ -12,7 +12,7 @@ export function positionAt(m: Motion, t: number, cursor: Point): Point {
       return { x: cursor.x, y: cursor.y }
     case 'line': {
       const s = (Math.min(Math.max(t, m.t0), m.t1) - m.t0) / 1000
-      return { x: m.x + m.vx * s, y: m.y }
+      return { x: m.x + m.vx * s, y: m.y + (m.vy ?? 0) * s }
     }
     case 'fall': {
       const total = fallSeconds(m)

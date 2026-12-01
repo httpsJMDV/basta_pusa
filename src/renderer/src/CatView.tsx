@@ -100,8 +100,13 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       }
       const set = frameSet(L.animName)
       const mask = set.masks[currentFrame(set, L.animStart)]
-      const u = Math.floor((x - sprite.x) / sprite.scale.x + set.anchor[0] * set.width)
-      const v = Math.floor((y - sprite.y) / sprite.scale.y + set.anchor[1] * set.height)
+      // Back into the art's own pixels, undoing any turn (swinging, or climbing a wall).
+      const dx = x - sprite.x
+      const dy = y - sprite.y
+      const cos = Math.cos(-sprite.rotation)
+      const sin = Math.sin(-sprite.rotation)
+      const u = Math.floor((dx * cos - dy * sin) / sprite.scale.x + set.anchor[0] * set.width)
+      const v = Math.floor((dx * sin + dy * cos) / sprite.scale.y + set.anchor[1] * set.height)
       // One art pixel of slack all round, so the edges are easy to grab.
       for (let dy = -1; dy <= 1; dy++)
         for (let dx = -1; dx <= 1; dx++) {
@@ -315,7 +320,9 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         sw.vx = 0
       }
       sw.lastX = L.cursor.x
-      sprite.rotation = sw.angle
+      // Climbing a wall with no climbing art: the walk, turned so its feet are on the wall.
+      const turned = st.anim === 'climb' && resolveAnim(pet.config, 'climb').name !== 'climb'
+      sprite.rotation = turned ? (-st.facing * Math.PI) / 2 : sw.angle
 
       // Only draw when the cat is on (or near) this monitor.
       const w = drawn.width * scale

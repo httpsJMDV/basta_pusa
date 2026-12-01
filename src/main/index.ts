@@ -666,7 +666,9 @@ function start(): void {
   let scanDisplay = -1
   const scanLines = async (): Promise<void> => {
     if (!started || scanning || cat.current.hidden) return
-    if (powerMonitor.getSystemIdleTime() > 120) return // nothing is changing on screen
+    // JM away: nothing is changing on screen (a dev climb test looks anyway).
+    const devLook = is.dev && (process.env.PUSA_OPEN ?? '').includes('climb')
+    if (powerMonitor.getSystemIdleTime() > 120 && !devLook) return
     if (world.windows()[0]?.busy) return steady.reset() // a game in front: leave it alone
     scanning = true
     try {
@@ -753,6 +755,12 @@ function start(): void {
     if (open.includes('setup') && settings.profile) actions.openSetup()
     if (open.includes('diary')) actions.openDiary()
     if (open.includes('talk')) setTimeout(() => openTalk('type'), 9000)
+    // climb: up a side of the screen to a line, once lines have been found.
+    if (open.includes('climb'))
+      setTimeout(
+        () => console.log('[dev] climb', cat.devClimb() ? 'started' : 'no line to climb to'),
+        12_000
+      )
     // A preview quits by itself after this many ms, so closing it never touches JM's own cat.
     const quitAfter = Number(process.env.PUSA_QUIT_AFTER)
     if (quitAfter > 0) setTimeout(() => app.quit(), quitAfter)

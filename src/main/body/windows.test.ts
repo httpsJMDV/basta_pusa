@@ -290,3 +290,38 @@ describe('games and other full-screen apps', () => {
     expect(world.ledges().filter((l) => l.win === 8)).toEqual([])
   })
 })
+
+describe('climbing', () => {
+  beforeEach(() => {
+    world.setWindows([win(3, 0, 0, 0, 1920, 1040)]) // maximized: no top edge to use
+    world.setLines([{ win: 3, kind: 'line', x0: 1500, x1: 1920, y: 300 }], MAIN.bounds)
+    rnd = 0.99
+    dropAt({ x: 1700, y: 900 })
+    expect(where().y).toBeCloseTo(FLOOR, 0)
+    rnd = 0.01 // explore, first option
+  })
+
+  it('climbs the side of the screen to a line too high to jump to, and steps onto it', () => {
+    let climbing = false
+    for (let i = 0; i < 40 && !climbing; i++) {
+      clock.advance(500)
+      climbing = last().anim === 'climb'
+    }
+    expect(climbing).toBe(true)
+    expect(where().x).toBeCloseTo(1920, 0) // on the right edge
+    const m = last().motion
+    expect(m.kind === 'line' && (m.vy ?? 0) < 0).toBe(true)
+    clock.advance(12_000)
+    expect(where().y).toBeCloseTo(300, 0)
+    expect(last().anim).not.toBe('climb')
+    expect(where().x).toBeLessThan(1920)
+  })
+
+  it('lets go and falls if the line is gone by the time it gets there', () => {
+    for (let i = 0; i < 40 && last().anim !== 'climb'; i++) clock.advance(500)
+    expect(last().anim).toBe('climb')
+    world.setLines([], MAIN.bounds) // scrolled away
+    clock.advance(15_000)
+    expect(where().y).toBeCloseTo(FLOOR, 0)
+  })
+})

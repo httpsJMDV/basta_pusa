@@ -137,6 +137,10 @@ made-up Web Audio sound.
   no mouse or keyboard) and bring it back 40-120 s later, or pause the YouTube video it sits in
   (media play/pause key) and play it again 8-25 s later. It cannot close anything: there is no
   code for that.
+- **Climbing**: a line too high to jump to that reaches (or nearly reaches) a side of the screen
+  can be climbed: it runs to that side, climbs straight up the edge, and steps onto the line. If
+  the line is gone when it gets there, it lets go and falls. With no climbing art in the pet pack,
+  the walk is drawn turned on its side. Dev switch `PUSA_OPEN=climb` makes it climb 12 s in.
 - **Games are left alone**: a program filling the whole screen that is not an everyday app
   (browsers, VS Code, Office, Discord, Spotify and so on, see `EVERYDAY_APPS`) gets no ledges,
   no line search and no pranks.
