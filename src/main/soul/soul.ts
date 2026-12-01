@@ -399,6 +399,10 @@ export class Soul {
         return `${n} has not paid me attention for ${min} min`
       case 'talked':
         return `${n} talked to me`
+      case 'knocked_window':
+        return `I knocked ${n}'s window down (minimized it)`
+      case 'paused_video':
+        return `I paused the video ${n} was watching`
     }
   }
 }

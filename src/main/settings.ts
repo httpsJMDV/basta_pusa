@@ -45,7 +45,10 @@ export class Settings {
       profile: saved?.profile ? upgradeProfile(saved.profile) : null,
       card: saved?.card ?? null,
       keys: saved?.keys ?? {},
-      prefs: { sounds: saved?.prefs?.sounds !== false }
+      prefs: {
+        sounds: saved?.prefs?.sounds !== false,
+        mischief: saved?.prefs?.mischief !== false
+      }
     }
   }
 

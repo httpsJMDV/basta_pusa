@@ -1,11 +1,28 @@
-import { soundsFor, type SoundCue } from '../../shared/meowSounds'
+import { soundsFor, type SoundCue, type SoundKind } from '../../shared/meowSounds'
+import type { PetBundle, SoundSlot } from '../../shared/types'
 
-// Cat sounds made on the spot with Web Audio, so the app ships no sound files. A meow is a buzzy
-// voice gliding up and down while its vowel moves from "ee" to "ow" (two formant filters); a
-// trill flutters; a purr is a low rumble; a hiss is filtered noise.
+// Cat sounds. Real recordings from the pet folder (pets/cat/sounds) come first: a random clip of
+// the right kind, a little faster or slower each time so repeats never sound copied, rising at
+// the end for a question. If a kind has no clip, it is made on the spot with Web Audio instead:
+// a meow is a buzzy voice gliding while its vowel moves from "ee" to "ow" (two formant filters);
+// a trill flutters; a purr is a low rumble; a hiss is filtered noise.
 
 let ctx: AudioContext | null = null
 let noise: AudioBuffer | null = null
+let clips: Partial<Record<SoundSlot, AudioBuffer[]>> = {}
+const lastPick: Partial<Record<SoundSlot, number>> = {}
+
+/** Recordings are levelled to about -20 dB; this brings them in line with the made-up sounds. */
+const CLIP_GAIN = 3.2
+
+const SLOT_OF: Record<SoundKind, SoundSlot> = {
+  meow: 'meow',
+  mew: 'mew',
+  trill: 'trill',
+  purr: 'purr',
+  hiss: 'hiss',
+  mrr: 'trill' // a short, low trill
+}
 
 function audio(): AudioContext {
   ctx ??= new AudioContext()
@@ -21,13 +38,105 @@ function whiteNoise(ac: AudioContext): AudioBuffer {
   return noise
 }
 
+/** Decodes the pet's recordings. Any that fail are skipped (the made-up sound stands in). */
+export async function loadSounds(bundle: PetBundle): Promise<void> {
+  const ac = audio()
+  const out: Partial<Record<SoundSlot, AudioBuffer[]>> = {}
+  for (const [slot, files] of Object.entries(bundle.config.sounds ?? {}) as [
+    SoundSlot,
+    string[]
+  ][]) {
+    const list: AudioBuffer[] = []
+    for (const file of files) {
+      const bytes = bundle.sounds[file]
+      if (!bytes) continue
+      try {
+        list.push(await ac.decodeAudioData(new Uint8Array(bytes).buffer))
+      } catch {
+        console.warn(`[sound] could not decode ${file}`)
+      }
+    }
+    if (list.length > 0) out[slot] = list
+  }
+  clips = out
+}
+
+/** A random clip of a kind, never the same one twice in a row. */
+function pick(slot: SoundSlot): AudioBuffer | null {
+  const list = clips[slot]
+  if (!list?.length) return null
+  let i = Math.floor(Math.random() * list.length)
+  if (list.length > 1 && i === lastPick[slot]) i = (i + 1) % list.length
+  lastPick[slot] = i
+  return list[i]
+}
+
 /** Plays the sounds for a speech bubble ("mrrp? MEOW!"), one after another. */
 export function playSay(text: string, volume = 0.18): void {
   const cues = soundsFor(text)
   if (cues.length === 0) return
   const ac = audio()
   let t = ac.currentTime + 0.03
-  for (const cue of cues) t = play(ac, cue, t, volume) + 0.12
+  for (const cue of cues) t = (playClip(ac, cue, t, volume) ?? play(ac, cue, t, volume)) + 0.12
+}
+
+/** Plays a recording for this cue and returns when it ends, or null when there is none. */
+function playClip(ac: AudioContext, cue: SoundCue, t0: number, volume: number): number | null {
+  const loud = cue.kind === 'meow' && cue.loud && clips.loud ? 'loud' : null
+  const buf = pick(loud ?? SLOT_OF[cue.kind])
+  if (!buf) return null
+  const mrr = cue.kind === 'mrr'
+  const rate = (mrr ? 0.84 : 1) * (0.95 + Math.random() * 0.1)
+  const length = mrr ? Math.min(0.5, buf.duration) : buf.duration
+  const dur = length / rate
+  const end = t0 + dur
+
+  const src = ac.createBufferSource()
+  src.buffer = buf
+  src.playbackRate.setValueAtTime(rate, t0)
+  if (cue.question) {
+    src.playbackRate.setValueAtTime(rate, t0 + dur * 0.55)
+    src.playbackRate.linearRampToValueAtTime(rate * 1.14, end)
+  }
+  const vol = volume * CLIP_GAIN * (cue.loud ? 1.25 : 1) * (mrr ? 0.7 : 1)
+  const out = ac.createGain()
+  out.gain.setValueAtTime(vol, t0)
+  if (mrr) {
+    out.gain.setValueAtTime(vol, end - 0.08)
+    out.gain.linearRampToValueAtTime(0, end)
+  }
+  src.connect(out).connect(ac.destination)
+  src.start(t0, 0, length)
+  return end
+}
+
+let purring: { src: AudioBufferSourceNode; gain: GainNode } | null = null
+
+/** A soft purr loop while the cat is being stroked. It fades in and out. */
+export function setPurring(on: boolean, sleepy: boolean, volume = 0.18): void {
+  if (on === (purring !== null)) return
+  const ac = audio()
+  const now = ac.currentTime
+  if (on) {
+    const buf = pick(sleepy && clips.pettingSleepy ? 'pettingSleepy' : 'petting')
+    if (!buf) return
+    const src = ac.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    const gain = ac.createGain()
+    gain.gain.setValueAtTime(0, now)
+    gain.gain.linearRampToValueAtTime(volume * CLIP_GAIN * 1.2, now + 0.6)
+    src.connect(gain).connect(ac.destination)
+    src.start(now, Math.random() * buf.duration)
+    purring = { src, gain }
+  } else if (purring) {
+    const { src, gain } = purring
+    purring = null
+    gain.gain.cancelScheduledValues(now)
+    gain.gain.setValueAtTime(gain.gain.value, now)
+    gain.gain.linearRampToValueAtTime(0, now + 0.8)
+    src.stop(now + 0.85)
+  }
 }
 
 function play(ac: AudioContext, cue: SoundCue, t0: number, volume: number): number {

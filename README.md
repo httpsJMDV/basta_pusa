@@ -107,6 +107,45 @@ The cursor is JM. The cat reacts to it instantly, with no AI involved:
 - Dev switches: `PUSA_OPEN=talk` opens the bar 9 s after start; `PUSA_USER_DATA=<folder>` runs a
   preview with its own data; `PUSA_QUIT_AFTER=<ms>` makes a preview quit by itself.
 
+## Real cat sounds
+
+`pets/cat/sounds/` holds 26 short recordings of real cats (meows, demanding meows, mews, trills,
+purrs, hisses and two purr loops), all CC0, public domain or CC BY. Sources and cuts are in
+[pets/cat/sounds/CREDITS.md](pets/cat/sounds/CREDITS.md). `config.json` lists them under
+`sounds`, by kind. Each word in a speech bubble plays a random clip of its kind, a little faster
+or slower each time, rising at the end for a question; CAPS picks a demanding meow. Stroking the
+cat plays a soft purr loop (a sleepier one when drowsy). A kind with no clip falls back to the
+made-up Web Audio sound.
+
+## What works (Phase 6: the free cat)
+
+- **Windows are places**: the visible top edge of any window (with room above it) is a ledge.
+  On a walk the cat sometimes jumps up onto one within reach (380 px up, 420 px across), walks
+  along it, and hops off the end, landing on whatever is below.
+- **Lines inside apps**: every 2.5 s the app looks at the screen the cat is on for long, straight
+  horizontal edges (VS Code panel borders, a video's edge, rows of thumbnails) and they become
+  ledges too. A line must be there on two looks in a row, so moving video does not count. The
+  picture is only searched in memory and dropped; nothing is saved or sent.
+- **It lives in its window**: standing on a window that moves, it rides along. If the window is
+  closed or minimized, or the line scrolls away, it falls. When another window comes in front,
+  the cat is hidden inside its window (the overlays cut it out where windows cover it) and it
+  only naps or loafs there. In a browser it stays in its tab: switch tabs and it is gone; come
+  back and it is still there. Tabs are told apart by a number made from the title; titles are
+  never kept or sent.
+- **Mischief** (tray → **Mischief**, on by default): when bored, grumpy or ignored it may swipe
+  at the minimize button of the window it is in (a window filling the screen only after 30 s with
+  no mouse or keyboard) and bring it back 40-120 s later, or pause the YouTube video it sits in
+  (media play/pause key) and play it again 8-25 s later. It cannot close anything: there is no
+  code for that.
+- **Climbing**: a line too high to jump to that reaches (or nearly reaches) a side of the screen
+  can be climbed: it runs to that side, climbs straight up the edge, and steps onto the line. If
+  the line is gone when it gets there, it lets go and falls. With no climbing art in the pet pack,
+  the walk is drawn turned on its side. Dev switch `PUSA_OPEN=climb` makes it climb 12 s in.
+- **Games are left alone**: a program filling the whole screen that is not an everyday app
+  (browsers, VS Code, Office, Discord, Spotify and so on, see `EVERYDAY_APPS`) gets no ledges,
+  no line search and no pranks.
+- Dev switch `PUSA_DEBUG_LINES=1` logs the lines found on each look.
+
 ## Folders
 
 ```text

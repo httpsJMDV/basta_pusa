@@ -19,6 +19,7 @@ export type AnimName =
   | 'stretch' // waking up
   | 'roll' // belly up, the trick
   | 'dance'
+  | 'climb' // up the side of the screen; without art of its own, the walk turned on its side
 
 export interface Point {
   x: number
@@ -77,12 +78,23 @@ export interface PetConfig {
   personality: string
   sheet: string
   animations: Partial<Record<AnimName, AnimDef>>
+  /** Real recordings, by kind. Each is a list of files in the pet folder; one is picked at random. */
+  sounds?: Partial<Record<SoundSlot, string[]>>
 }
 
-/** What the overlays get when they load a pet: its config and the bytes of each sheet. */
+/**
+ * Kinds of recorded sound. meow/mew/trill/purr/hiss match the words in a speech bubble; loud is
+ * a demanding meow (a word in CAPS); petting is a purr loop while stroked, pettingSleepy the
+ * drowsy one.
+ */
+export type SoundSlot =
+  'meow' | 'loud' | 'mew' | 'trill' | 'purr' | 'hiss' | 'petting' | 'pettingSleepy'
+
+/** What the overlays get when they load a pet: its config and the bytes of each sheet and sound. */
 export interface PetBundle {
   config: PetConfig
   sheets: Record<string, Uint8Array>
+  sounds: Record<string, Uint8Array>
 }
 
 /**
@@ -92,7 +104,8 @@ export interface PetBundle {
  */
 export type Motion =
   | { kind: 'still'; x: number; y: number }
-  | { kind: 'line'; x: number; y: number; vx: number; t0: number; t1: number }
+  /** Walking (vx), or climbing a wall (vy, up is negative). */
+  | { kind: 'line'; x: number; y: number; vx: number; vy?: number; t0: number; t1: number }
   | {
       kind: 'fall'
       x: number
@@ -130,6 +143,11 @@ export interface CatState {
   bed: { x: number; y: number } | null
   /** Low on AI quota: slow blinks, yawns, thinks less often. */
   drowsy: boolean
+  /**
+   * Windows in front of the one it is on (screen DIPs). The overlays hide the cat wherever they
+   * overlap it, so it looks inside its window. Empty on the floor or in the air.
+   */
+  cover: Rect[]
   /** Goes up by one on every change. */
   seq: number
 }
@@ -279,6 +297,8 @@ export interface DiaryApi {
 export interface Prefs {
   /** Meows and purrs out loud when it talks. */
   sounds: boolean
+  /** Lets it knock windows down (minimize) and pause videos, putting them back later. */
+  mischief: boolean
 }
 
 // ---------- Talking to the cat (voice or typing) ----------
