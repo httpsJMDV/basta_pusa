@@ -156,13 +156,13 @@ describe('the cat on windows', () => {
   })
 
   it('goes for a walk and jumps up onto a window within reach', () => {
-    world.setWindows([win(7, 0, 400, 780, 900, 300)]) // top 260 above the floor
+    world.setWindows([win(7, 0, 400, 880, 900, 300)]) // top 160 above the floor
     dropAt({ x: 200, y: 900 })
     rnd = 0.01 // explore, and pick the first option
     let up = false
     for (let i = 0; i < 40 && !up; i++) {
       clock.advance(2000)
-      up = Math.abs(where().y - 780) < 1
+      up = Math.abs(where().y - 880) < 1
     }
     expect(up).toBe(true)
   })
@@ -243,12 +243,12 @@ describe('mischief', () => {
   function onLineNearButton(w: Win = win(3, 0, 0, 0, 1920, 1040)): void {
     world.setWindows([w])
     world.setLines(
-      [{ win: w.id, kind: 'line', x0: 1500, x1: 1900, y: 300, tab: w.tab }],
+      [{ win: w.id, kind: 'line', x0: 1500, x1: 1900, y: 220, tab: w.tab }],
       MAIN.bounds
     )
     rnd = 0.99
     dropAt({ x: 1700, y: 120 })
-    expect(where().y).toBeCloseTo(300, 0)
+    expect(where().y).toBeCloseTo(220, 0)
     rnd = 0.01
   }
 
@@ -291,37 +291,76 @@ describe('games and other full-screen apps', () => {
   })
 })
 
-describe('climbing', () => {
+describe('going up', () => {
   beforeEach(() => {
     world.setWindows([win(3, 0, 0, 0, 1920, 1040)]) // maximized: no top edge to use
-    world.setLines([{ win: 3, kind: 'line', x0: 1500, x1: 1920, y: 300 }], MAIN.bounds)
     rnd = 0.99
-    dropAt({ x: 1700, y: 900 })
-    expect(where().y).toBeCloseTo(FLOOR, 0)
+  })
+
+  function goesUpTo(y: number): string[] {
+    world.setLines([{ win: 3, kind: 'line', x0: 300, x1: 1500, y }], MAIN.bounds)
+    dropAt({ x: 900, y: 1000 })
     rnd = 0.01 // explore, first option
-  })
-
-  it('climbs the side of the screen to a line too high to jump to, and steps onto it', () => {
-    let climbing = false
-    for (let i = 0; i < 40 && !climbing; i++) {
-      clock.advance(500)
-      climbing = last().anim === 'climb'
+    const anims: string[] = []
+    // Until it stands up there (hanging from the edge, its paws are already at that height).
+    const busy = (): boolean => ['hang', 'climb', 'pounce', 'crouch'].includes(last().anim)
+    for (let i = 0; i < 160 && (Math.abs(where().y - y) > 1 || busy()); i++) {
+      clock.advance(100)
+      if (anims[anims.length - 1] !== last().anim) anims.push(last().anim)
     }
-    expect(climbing).toBe(true)
-    expect(where().x).toBeCloseTo(1920, 0) // on the right edge
-    const m = last().motion
-    expect(m.kind === 'line' && (m.vy ?? 0) < 0).toBe(true)
-    clock.advance(12_000)
-    expect(where().y).toBeCloseTo(300, 0)
-    expect(last().anim).not.toBe('climb')
-    expect(where().x).toBeLessThan(1920)
+    expect(where().y).toBeCloseTo(y, 0)
+    return anims
+  }
+
+  it('jumps up onto a line in reach: crouch, leap, land', () => {
+    const anims = goesUpTo(FLOOR - 150)
+    expect(anims).toContain('crouch')
+    expect(anims).toContain('pounce')
+    expect(anims).not.toContain('hang')
   })
 
-  it('lets go and falls if the line is gone by the time it gets there', () => {
-    for (let i = 0; i < 40 && last().anim !== 'climb'; i++) clock.advance(500)
-    expect(last().anim).toBe('climb')
-    world.setLines([], MAIN.bounds) // scrolled away
-    clock.advance(15_000)
-    expect(where().y).toBeCloseTo(FLOOR, 0)
+  it('a bit too high to land on: leaps, hangs on the edge, and pulls itself up', () => {
+    const anims = goesUpTo(FLOOR - 230)
+    expect(anims.indexOf('hang')).toBeGreaterThan(anims.indexOf('pounce'))
+    expect(anims.indexOf('climb')).toBeGreaterThan(anims.indexOf('hang'))
+  })
+
+  it('never jumps further up than it can reach, however many lines there are', () => {
+    world.setLines(
+      [
+        { win: 3, kind: 'line', x0: 300, x1: 1500, y: 100 },
+        { win: 3, kind: 'line', x0: 300, x1: 1500, y: 850 }
+      ],
+      MAIN.bounds
+    )
+    dropAt({ x: 900, y: 1000 })
+    rnd = 0.01
+    let highest = FLOOR
+    for (let i = 0; i < 200; i++) {
+      clock.advance(100)
+      highest = Math.min(highest, where().y)
+    }
+    expect(highest).toBeGreaterThan(800) // only the line at 850 was in reach
+  })
+})
+
+describe('climbing a wall', () => {
+  it('climbs a divider paw over paw up to a line too high to jump to', () => {
+    world.setWindows([win(3, 0, 0, 0, 1920, 1040)])
+    world.setLines([{ win: 3, kind: 'line', x0: 600, x1: 1200, y: 560 }], MAIN.bounds) // 480 up
+    world.setWalls([{ win: 3, x: 900, y0: 540, y1: 1040 }])
+    rnd = 0.99
+    dropAt({ x: 800, y: 1000 })
+    rnd = 0.01
+    const anims = new Set<string>()
+    let up = false
+    for (let i = 0; i < 300 && !up; i++) {
+      clock.advance(100)
+      anims.add(last().anim)
+      up = Math.abs(where().y - 560) < 1 && !['climb', 'crouch'].includes(last().anim)
+    }
+    expect(anims.has('climb')).toBe(true)
+    expect(up).toBe(true)
+    expect(where().x).toBeGreaterThan(850)
   })
 })

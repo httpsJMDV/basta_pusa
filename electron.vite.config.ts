@@ -15,7 +15,8 @@ export default defineConfig({
           index: resolve(__dirname, 'src/renderer/index.html'),
           setup: resolve(__dirname, 'src/renderer/setup.html'),
           diary: resolve(__dirname, 'src/renderer/diary.html'),
-          talk: resolve(__dirname, 'src/renderer/talk.html')
+          talk: resolve(__dirname, 'src/renderer/talk.html'),
+          menu: resolve(__dirname, 'src/renderer/menu.html')
         }
       }
     }

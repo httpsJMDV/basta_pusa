@@ -28,7 +28,9 @@ const FALLBACKS: Record<AnimName, AnimName[]> = {
   stretch: ['crouch', 'sit'],
   roll: ['sleep', 'sit'],
   dance: ['purr', 'sit'],
-  climb: ['walk', 'sit']
+  hang: ['dangle', 'fall', 'sit'],
+  climb: ['crouch', 'sit'],
+  kick: ['roll', 'sit']
 }
 
 export function resolveAnim(pet: PetConfig, name: AnimName): { name: AnimName; def: AnimDef } {

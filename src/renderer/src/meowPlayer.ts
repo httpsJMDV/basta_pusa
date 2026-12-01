@@ -10,6 +10,8 @@ import type { PetBundle, SoundSlot } from '../../shared/types'
 let ctx: AudioContext | null = null
 let noise: AudioBuffer | null = null
 let clips: Partial<Record<SoundSlot, AudioBuffer[]>> = {}
+/** The pet's voice settings (pets/<pet>/config.json "voice"). */
+let petVoice = { pitch: 1, purrPitch: 1, volume: 1 }
 const lastPick: Partial<Record<SoundSlot, number>> = {}
 
 /** Recordings are levelled to about -20 dB; this brings them in line with the made-up sounds. */
@@ -41,6 +43,8 @@ function whiteNoise(ac: AudioContext): AudioBuffer {
 /** Decodes the pet's recordings. Any that fail are skipped (the made-up sound stands in). */
 export async function loadSounds(bundle: PetBundle): Promise<void> {
   const ac = audio()
+  const v = bundle.config.voice ?? {}
+  petVoice = { pitch: v.pitch ?? 1, purrPitch: v.purrPitch ?? 1, volume: v.volume ?? 1 }
   const out: Partial<Record<SoundSlot, AudioBuffer[]>> = {}
   for (const [slot, files] of Object.entries(bundle.config.sounds ?? {}) as [
     SoundSlot,
@@ -86,7 +90,8 @@ function playClip(ac: AudioContext, cue: SoundCue, t0: number, volume: number): 
   const buf = pick(loud ?? SLOT_OF[cue.kind])
   if (!buf) return null
   const mrr = cue.kind === 'mrr'
-  const rate = (mrr ? 0.84 : 1) * (0.95 + Math.random() * 0.1)
+  const pitch = cue.kind === 'purr' ? petVoice.purrPitch : petVoice.pitch
+  const rate = pitch * (mrr ? 0.88 : 1) * (0.95 + Math.random() * 0.1)
   const length = mrr ? Math.min(0.5, buf.duration) : buf.duration
   const dur = length / rate
   const end = t0 + dur
@@ -98,7 +103,8 @@ function playClip(ac: AudioContext, cue: SoundCue, t0: number, volume: number): 
     src.playbackRate.setValueAtTime(rate, t0 + dur * 0.55)
     src.playbackRate.linearRampToValueAtTime(rate * 1.14, end)
   }
-  const vol = volume * CLIP_GAIN * (cue.loud ? 1.25 : 1) * (mrr ? 0.7 : 1)
+  // Shouted words are only a little louder: a small cat, not a yowling one.
+  const vol = volume * CLIP_GAIN * petVoice.volume * (cue.loud ? 1.1 : 1) * (mrr ? 0.7 : 1)
   const out = ac.createGain()
   out.gain.setValueAtTime(vol, t0)
   if (mrr) {
@@ -123,9 +129,10 @@ export function setPurring(on: boolean, sleepy: boolean, volume = 0.18): void {
     const src = ac.createBufferSource()
     src.buffer = buf
     src.loop = true
+    src.playbackRate.value = petVoice.purrPitch
     const gain = ac.createGain()
     gain.gain.setValueAtTime(0, now)
-    gain.gain.linearRampToValueAtTime(volume * CLIP_GAIN * 1.2, now + 0.6)
+    gain.gain.linearRampToValueAtTime(volume * CLIP_GAIN * petVoice.volume, now + 0.6)
     src.connect(gain).connect(ac.destination)
     src.start(now, Math.random() * buf.duration)
     purring = { src, gain }

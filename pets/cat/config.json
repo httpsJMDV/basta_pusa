@@ -16,40 +16,40 @@
   "animations": {
     "sit": {
       "row": 0,
-      "frames": 2,
-      "fps": 0.8,
+      "frames": 4,
+      "fps": 1.6,
       "head": [0, -19]
     },
     "blink": {
       "row": 0,
-      "start": 2,
+      "start": 4,
       "frames": 1,
       "fps": 1,
       "head": [0, -19]
     },
     "watch": {
       "row": 0,
-      "start": 3,
+      "start": 5,
       "frames": 1,
       "fps": 1,
       "head": [0, -19]
     },
     "walk": {
       "row": 1,
-      "frames": 4,
-      "fps": 7,
+      "frames": 8,
+      "fps": 14,
       "head": [8, -19]
     },
     "run": {
       "row": 1,
-      "frames": 4,
-      "fps": 16,
+      "frames": 8,
+      "fps": 32,
       "head": [8, -19]
     },
     "sleep": {
       "row": 2,
-      "frames": 2,
-      "fps": 0.6,
+      "frames": 4,
+      "fps": 1.2,
       "head": [6, -11]
     },
     "dangle": {
@@ -60,10 +60,10 @@
       "head": [0, -2]
     },
     "fall": {
-      "row": 3,
-      "start": 1,
-      "frames": 1,
-      "fps": 1,
+      "row": 15,
+      "frames": 3,
+      "fps": 8,
+      "loop": false,
       "head": [0, -23]
     },
     "purr": {
@@ -129,6 +129,25 @@
       "frames": 2,
       "fps": 3,
       "head": [0, -20]
+    },
+    "climb": {
+      "row": 13,
+      "frames": 4,
+      "fps": 9,
+      "head": [0, -24]
+    },
+    "hang": {
+      "row": 14,
+      "frames": 2,
+      "fps": 6,
+      "anchor": [0.5, 0.04],
+      "head": [0, 6]
+    },
+    "kick": {
+      "row": 16,
+      "frames": 4,
+      "fps": 11,
+      "head": [7, -14]
     }
   },
   "sounds": {
@@ -140,20 +159,44 @@
       "sounds/meow-5.ogg",
       "sounds/meow-6.ogg"
     ],
-    "loud": [
-      "sounds/loud-1.ogg",
-      "sounds/loud-2.ogg",
-      "sounds/loud-3.ogg",
-      "sounds/loud-4.ogg",
-      "sounds/loud-5.ogg",
-      "sounds/loud-6.ogg",
-      "sounds/loud-7.ogg"
-    ],
+    "loud": ["sounds/loud-4.ogg", "sounds/loud-5.ogg", "sounds/meow-2.ogg", "sounds/meow-6.ogg"],
     "mew": ["sounds/mew-1.ogg", "sounds/mew-2.ogg", "sounds/mew-3.ogg", "sounds/mew-4.ogg"],
     "trill": ["sounds/trill-1.ogg", "sounds/trill-2.ogg"],
     "purr": ["sounds/purr-1.ogg", "sounds/purr-2.ogg", "sounds/purr-3.ogg"],
     "hiss": ["sounds/hiss-1.ogg", "sounds/hiss-2.ogg"],
     "petting": ["sounds/purr-loop.ogg"],
     "pettingSleepy": ["sounds/purr-loop-sleepy.ogg"]
-  }
+  },
+  "voice": {
+    "pitch": 1.26,
+    "purrPitch": 1.12,
+    "volume": 0.9
+  },
+  "skins": {
+    "christmas": "sprites-christmas.png",
+    "halloween": "sprites-halloween.png",
+    "valentine": "sprites-valentine.png",
+    "summer": "sprites-summer.png",
+    "tuxedo": "sprites-tuxedo.png",
+    "siamese": "sprites-siamese.png",
+    "gray": "sprites-gray.png",
+    "calico": "sprites-calico.png",
+    "royal": "sprites-royal.png",
+    "ninja": "sprites-ninja.png",
+    "astronaut": "sprites-astronaut.png",
+    "pirate": "sprites-pirate.png",
+    "chef": "sprites-chef.png",
+    "detective": "sprites-detective.png",
+    "wizard": "sprites-wizard.png",
+    "cowboy": "sprites-cowboy.png",
+    "bee": "sprites-bee.png",
+    "frog": "sprites-frog.png",
+    "punk": "sprites-punk.png",
+    "party": "sprites-party.png",
+    "dj": "sprites-dj.png",
+    "ghost": "sprites-ghost.png",
+    "angel": "sprites-angel.png",
+    "golden": "sprites-golden.png"
+  },
+  "items": "items.png"
 }

@@ -4,6 +4,7 @@ import type {
   Bowl,
   MindState,
   CatState,
+  ItemView,
   Mood,
   Motion,
   PetConfig,
@@ -13,6 +14,8 @@ import type {
 } from '../../shared/types'
 import { GRAVITY, fallSeconds, positionAt } from '../../shared/motion'
 import { anchorOf, mouthReach, pixelScale } from '../../shared/pet'
+import { FOODS, FOOD_FILLS, ITEM_USE, type Food, type ItemKind } from '../../shared/items'
+import { AVERAGE, type Temper } from '../../shared/personality'
 import { intersect, shownFraction } from '../../shared/rects'
 import type { PlanStep } from '../soul/plan'
 import { CHATTY, bubbleMs, meowFor, meowForMood, type Moment } from '../soul/speech'
@@ -33,6 +36,18 @@ export type CatEvent =
   | 'forgave'
   | 'knocked_window'
   | 'paused_video'
+  | 'ate_snack' // a fish JM dropped in
+  | 'played' // batted a toy about
+  | 'carried' // picked something up in its mouth
+  | 'gift' // brought JM something
+  | 'knocked_item' // pushed a thing off a ledge
+  | 'spilled' // ...and it was a mug of coffee
+  | 'jumped' // up onto a line or window
+  | 'pulled_up' // caught an edge and pulled itself up
+  | 'climbed' // up a wall
+  | 'hid' // ended up hidden inside a window
+  | 'rode' // rode a window JM moved
+  | 'danced'
 
 /** Everything the cat needs from outside, so tests can drive it with a fake clock. */
 export interface CatDeps {
@@ -48,7 +63,10 @@ export interface CatDeps {
   stats?: Stats
   /** How often it meows on its own (from the setup's "how annoying"). */
   chatty?(): { chance: number; gapMs: number }
-  onEvent?(e: CatEvent): void
+  /** `detail` says more where it matters (which food it ate). */
+  onEvent?(e: CatEvent, detail?: string): void
+  /** Its personality from setup (traits, likes, dislikes), as nudges on what it chooses. */
+  temper?(): Temper
   /** Kittens play more, seniors nap more. */
   age?(): Age
   /** Pranks on JM's windows. Never closing one: there is no way to. */
@@ -131,8 +149,30 @@ type Mode =
   | 'dance'
   | 'jump'
   | 'climb'
+  | 'kick'
 
 type FallMotion = Extract<Motion, { kind: 'fall' }>
+
+/** A toy or snack in the world. */
+interface Thing {
+  id: number
+  kind: ItemKind
+  motion: Motion
+}
+const MAX_THINGS = 6
+/** Half a thing's width, for where it can rest. */
+const THING_HALF = 8
+/** How much of its speed a thing keeps when it bounces (a mug spills instead). */
+const BOUNCE: Partial<Record<ItemKind, number>> = { yarn: 0.55, mouse: 0.3, fish: 0.15, sock: 0.08 }
+/** How quickly it stops rolling or sliding (screen pixels a second, every second). */
+const FRICTION: Partial<Record<ItemKind, number>> = {
+  yarn: 260,
+  mouse: 700,
+  fish: 1100,
+  sock: 1600
+}
+/** How often a nearby thing catches its eye when it is deciding what to do. */
+const THING_INTEREST = 0.55
 
 const EFFORT: Record<Mode, Activity> = {
   idle: 'rest',
@@ -152,7 +192,8 @@ const EFFORT: Record<Mode, Activity> = {
   roll: 'active',
   dance: 'active',
   jump: 'busy',
-  climb: 'busy'
+  climb: 'busy',
+  kick: 'busy'
 }
 
 /** Reflex settings. Distances in screen pixels, times in ms. */
@@ -160,12 +201,12 @@ export const TUNING = {
   watchRange: 700,
   watchAfterMoveMs: 2500,
   pounceSpeed: 900,
-  pounceRangeX: 450,
-  pounceRangeUp: 350,
+  pounceRangeX: 260,
+  pounceRangeUp: 200,
   pounceCooldown: [6000, 15000],
   laserPounceCooldown: [900, 2000],
   crouchMs: [450, 900],
-  leapMaxX: 450,
+  leapMaxX: 220,
   rubStillMs: 1000,
   rubRangeX: 140,
   rubRangeUp: 170,
@@ -178,15 +219,17 @@ export const TUNING = {
   laserMs: 60_000,
   retargetMs: 150,
   hungryAt: 70,
-  /** Highest it jumps up onto a window or line, and how far across. */
-  jumpUp: 380,
-  jumpAcross: 420,
+  /** Highest it jumps up onto a window or line, how far across, and how high it can still grab. */
+  jumpUp: 180, // about 2.5 times its own height
+  grabUp: 250, // jump, catch the edge, pull up
+  jumpAcross: 180,
   /** When it goes for a walk, how often it climbs or hops somewhere instead. */
   exploreChance: 0.35,
   /** Less than this much of it showing: it is hidden inside a window. */
   insideBelow: 0.15,
-  /** Climbing the side of the screen, compared with its walking speed (cats climb fast). */
-  climbSpeed: 2.2,
+  /** Climbing up a wall, screen pixels a second; and the highest it will climb. */
+  climbSpeed: 110,
+  climbUp: 650,
   /** Between pranks; after knocking a window down, when it brings it back; a video's pause. */
   mischiefCooldown: [8 * 60_000, 18 * 60_000],
   mischiefChance: 0.3,
@@ -239,6 +282,11 @@ export class Cat {
   private knocked: { win: number; at: number }[] = []
   /** A video it paused, and when it will start it again. */
   private paused: { win: number; at: number } | null = null
+  /** Toys and snacks lying about (or falling). */
+  private things: Thing[] = []
+  /** The one in its mouth. */
+  private carrying: Thing | null = null
+  private nextThingId = 1
 
   constructor(private readonly d: CatDeps) {
     this.stats = d.stats ?? START_STATS
@@ -257,6 +305,7 @@ export class Cat {
       bed: null,
       drowsy: false,
       cover: [],
+      items: [],
       seq: 0
     }
   }
@@ -289,7 +338,8 @@ export class Cat {
       roll: 'rolling over',
       dance: 'dancing',
       jump: 'jumping',
-      climb: 'climbing the side of the screen'
+      climb: 'climbing',
+      kick: 'bunny-kicking a toy mouse'
     }
     if (this.paused) return 'watching the video it paused'
     if (this.mode === 'sleep' && this.bed) return 'sleeping in its bed'
@@ -383,8 +433,9 @@ export class Cat {
 
   grab(): void {
     if (this.state.hidden) return
-    this.affect({ affection: -0.5 }) // cats put up with being carried
+    this.affect({ affection: -0.5 * this.tp.carry }) // cats put up with being carried
     this.d.onEvent?.('picked_up')
+    this.dropCarried() // picked up: whatever was in its mouth falls
     this.enter('held')
     this.set('dangle', { kind: 'held' })
   }
@@ -393,7 +444,7 @@ export class Cat {
   release(velocity: Point): void {
     if (this.mode !== 'held') return
     if (Math.hypot(velocity.x, velocity.y) > 1500) {
-      this.affect({ affection: -3 }) // too rough
+      this.affect({ affection: -3 * this.tp.carry }) // too rough
       this.d.onEvent?.('tossed')
       this.chirp('tossed', true)
     }
@@ -424,7 +475,7 @@ export class Cat {
       case 'purr':
         if (now - this.petGainAt > 1500) {
           this.petGainAt = now
-          this.affect({ affection: 2 })
+          this.affect({ affection: 2 * this.tp.pettable })
           this.d.onEvent?.('petted')
           this.chirp('petted')
         }
@@ -455,7 +506,7 @@ export class Cat {
       case 'purr':
         if (now - this.petGainAt > 1000) {
           this.petGainAt = now
-          this.affect({ affection: 1.2 })
+          this.affect({ affection: 1.2 * this.tp.pettable })
         }
         this.after(2000, () => this.idle()) // keeps purring while the stroking goes on
         return
@@ -478,7 +529,8 @@ export class Cat {
     const now = this.d.now()
     if (this.state.laser && now >= this.laserUntil) return this.stopLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
-    if (['crouch', 'yawn', 'stretch', 'roll', 'dance', 'jump', 'climb'].includes(this.mode)) return
+    if (['crouch', 'yawn', 'stretch', 'roll', 'dance', 'jump', 'climb', 'kick'].includes(this.mode))
+      return
     if (this.inside) return // hidden in a window: it cannot see the cursor
 
     const here = this.position()
@@ -549,6 +601,7 @@ export class Cat {
         this.trick('roll', 2600)
         return this.chirp('caught')
       case 'dance':
+        this.d.onEvent?.('danced')
         this.trick('dance', 3200)
         return this.say('mrrp~ ♪')
       case 'away':
@@ -565,6 +618,26 @@ export class Cat {
       default:
         return this.comeHere()
     }
+  }
+
+  /** JM drops something in at `at` (the cursor): it falls onto whatever is below. */
+  give(kind: Exclude<ItemKind, 'spilled'>, at: Point): void {
+    if (this.state.hidden) return
+    const thing: Thing = {
+      id: this.nextThingId++,
+      kind,
+      motion: { kind: 'still', x: at.x, y: at.y }
+    }
+    this.things.push(thing)
+    // Not too much clutter: the oldest goes.
+    while (this.things.length > MAX_THINGS) this.things.shift()
+    this.dropThing(thing, at, 0, 0)
+  }
+
+  /** Feed it something in particular (the menu), rather than whatever is in the cupboard. */
+  feedWith(food: Food): void {
+    if (this.state.hidden || this.mode === 'held' || this.mode === 'fall') return
+    this.feed(food)
   }
 
   setHidden(hidden: boolean): void {
@@ -605,12 +678,19 @@ export class Cat {
    * in front now cover it, or its tab is no longer showing, it is hidden inside its window.
    */
   surfacesChanged(moved: Map<number, Point>): void {
+    this.thingsMoved(moved)
+    // Climbing or in the air there is nothing under its feet, and that is fine.
+    if (this.mode === 'climb' || this.mode === 'jump')
+      return this.set(this.state.anim, this.state.motion)
     const m = this.state.motion
     const grounded = m.kind === 'still' || m.kind === 'line'
     const on = this.onLedge
     if (!this.state.hidden && this.mode !== 'held' && grounded && on) {
       const d = moved.get(on.win)
       if (d) {
+        // A ride counts once, however long JM drags the window about.
+        if (this.d.now() - this.rodeAt > 3000) this.d.onEvent?.('rode')
+        this.rodeAt = this.d.now()
         this.onLedge = { ...on, x0: on.x0 + d.x, x1: on.x1 + d.x, y: on.y + d.y }
         this.set(this.state.anim, { ...m, x: m.x + d.x, y: m.y + d.y })
       }
@@ -623,27 +703,8 @@ export class Cat {
     }
     const wasInside = this.inside
     this.set(this.state.anim, this.state.motion) // new cover for the overlays
+    if (!wasInside && this.inside) this.d.onEvent?.('hid')
     if (wasInside && !this.inside && this.mode !== 'sleep') this.chirp('woken')
-  }
-
-  /** Developers only: climb to the highest line that reaches a side of the screen, if any. */
-  devClimb(): boolean {
-    const g = this.groundAt()
-    if (!g || this.mode === 'held') return false
-    const half = this.half()
-    const target = this.d.world
-      .openLedges(half * 2.4)
-      .filter((l) => !sameLedge(l, g.ledge) && this.wallBeside(l, g) !== 0 && l.y < g.y - 60)
-      // The side nearer the cat first, then the highest line on it.
-      .sort((a, b) => {
-        const p = this.position().x
-        const da = Math.abs(p - (this.wallBeside(a, g) > 0 ? a.x1 : a.x0))
-        const db = Math.abs(p - (this.wallBeside(b, g) > 0 ? b.x1 : b.x0))
-        return Math.abs(da - db) > 400 ? da - db : a.y - b.y
-      })[0]
-    if (!target) return false
-    this.climbTo(target, this.wallBeside(target, g) as 1 | -1)
-    return true
   }
 
   // ---------- its own choices ----------
@@ -655,9 +716,12 @@ export class Cat {
     if (this.bowl?.full && s.hunger > 15) return this.goEat()
     // Out of sight inside a window, it only naps or loafs until it is seen again.
     if (this.inside)
-      return this.d.random() < 0.6 ? this.sleep() : this.idle(this.rand(20_000, 60_000))
+      return this.d.random() < 0.6
+        ? this.sleep()
+        : this.idle(this.rand(20_000, 60_000) * this.tp.hide)
     if (this.mindAsleep) return this.goToBed()
     if (this.tryMischief()) return
+    if (this.tryThings()) return
     const step = this.plan.shift()
     if (step) return this.runStep(step)
 
@@ -666,20 +730,31 @@ export class Cat {
     const lean = (moods: Mood[], w: number, floor = 0): number =>
       m && moods.includes(m) ? Math.max(w, floor) * 2.5 : w
     const [walkAge, runAge, sleepAge] = AGE_LEAN[this.d.age?.() ?? 'adult']
+    const tp = this.tp
     // Drowsy (AI quota running low): slower, sleepier, yawning.
     const [runDrowsy, sleepDrowsy] = this.drowsy ? [0.3, 2.5] : [1, 1]
     const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep' | 'follow' | 'sulk' | 'beg' | 'yawn'>(
       [
-        ['walk', lean(['bored', 'curious'], 3) * walkAge],
-        ['run', lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge * runDrowsy],
+        ['walk', lean(['bored', 'curious'], 3) * walkAge * tp.explore],
+        ['run', lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge * runDrowsy * tp.play],
         ['sit', lean(['content'], 1.5)],
         [
           'sleep',
-          lean(['sleepy'], s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1) * sleepAge * sleepDrowsy
+          lean(['sleepy'], s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1) *
+            sleepAge *
+            sleepDrowsy *
+            tp.sleep
         ],
-        ['follow', lean(['clingy'], s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0, 1)],
-        ['sulk', lean(['sulky', 'grumpy'], s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0, 0.6)],
-        ['beg', lean(['hungry'], s.hunger > TUNING.hungryAt ? 3 : 0)], // goes to JM for food
+        [
+          'follow',
+          lean(['clingy'], s.affection > 75 ? 2.5 : s.affection > 55 ? 0.6 : 0, 1) * tp.follow
+        ],
+        [
+          'sulk',
+          lean(['sulky', 'grumpy'], s.affection < 25 ? 5 : s.affection < 40 ? 0.5 : 0, 0.6) *
+            tp.sulk
+        ],
+        ['beg', lean(['hungry'], s.hunger > TUNING.hungryAt ? 3 : 0) * tp.food], // goes to JM for food
         ['yawn', this.drowsy ? 2 : 0.35]
       ]
     )
@@ -749,7 +824,8 @@ export class Cat {
   private chirp(moment: Moment, always = false): void {
     const c = this.d.chatty?.() ?? CHATTY.medium
     const now = this.d.now()
-    if (!always && (now - this.lastSayAt < c.gapMs || this.d.random() > c.chance)) return
+    const chance = c.chance * this.tp.chatty
+    if (!always && (now - this.lastSayAt < c.gapMs || this.d.random() > chance)) return
     this.say(meowFor(moment, this.d.random))
   }
 
@@ -803,7 +879,8 @@ export class Cat {
     if (!g) return this.fallFrom(p, 0, 0)
     const m = this.soulMood && this.soulMood.until > this.d.now() ? this.soulMood.mood : null
     const curious = m === 'curious' || m === 'playful' ? 1.6 : 1
-    if (this.d.random() < TUNING.exploreChance * curious && this.explore(g)) return
+    const chance = Math.min(0.9, TUNING.exploreChance * curious * this.tp.explore)
+    if (this.d.random() < chance && this.explore(g)) return
     const dist = this.rand(80, run ? 700 : 450)
     let dir = this.d.random() < 0.5 ? -1 : 1
     if (p.x + dir * dist > g.max || p.x + dir * dist < g.min) dir = -dir
@@ -887,6 +964,7 @@ export class Cat {
       { kind: 'line', x: p.x, y: g.y, vx: Math.sign(dx) * speed, t0: now, t1: now + ms },
       dx > 0 ? 1 : -1
     )
+    this.kickOnTheWay(p, tx, g, speed, run)
     // Where the walk ends, read when it ends: the window it is on may have moved meanwhile.
     this.after(ms, () => {
       const at = this.position()
@@ -897,7 +975,11 @@ export class Cat {
 
   // ---------- exploring windows ----------
 
-  /** Pick somewhere to go up or down to. False when there is nowhere. */
+  /**
+   * Pick somewhere to go up or down to: a line or window top it can jump to (or, a bit higher,
+   * jump at and pull itself up onto), or off the end of where it is. False when there is nowhere.
+   * Going up high happens line by line, like stairs.
+   */
   private explore(g: Ground): boolean {
     const half = this.half()
     const options: [() => void, number][] = []
@@ -906,11 +988,21 @@ export class Cat {
       const lg = ledgeGround(l, half)
       const across = Math.max(0, lg.min - g.max, g.min - lg.max)
       const rise = g.y - l.y
-      if (rise > 30 && rise <= TUNING.jumpUp && across <= TUNING.jumpAcross)
-        options.push([() => this.jumpTo(l), 3])
-      // Too high to jump, but it reaches the side of the screen: climb up the side.
-      const wall = this.wallBeside(l, g)
-      if (wall !== 0 && rise > TUNING.jumpUp * 0.6) options.push([() => this.climbTo(l, wall), 2])
+      if (rise > 30 && rise <= TUNING.grabUp && across <= TUNING.jumpAcross)
+        options.push([() => this.jumpTo(l), rise <= TUNING.jumpUp ? 3 : 1.5])
+      // Too high to jump: a wall running from here up to it can be climbed.
+      if (rise > TUNING.jumpUp && rise <= TUNING.climbUp) {
+        const wall = this.d.world
+          .walls()
+          .find(
+            (w) =>
+              w.y0 <= l.y + 14 &&
+              w.y1 >= g.y - 14 &&
+              w.x >= Math.max(l.x0, g.min) - 4 &&
+              w.x <= Math.min(l.x1, g.max) + 4
+          )
+        if (wall) options.push([() => this.climbUp(l, wall.x), 2.5])
+      }
     }
     if (g.ledge) options.push([() => this.hopDown(this.d.random() < 0.5 ? -1 : 1), 2])
     if (options.length === 0) return false
@@ -918,53 +1010,34 @@ export class Cat {
     return true
   }
 
-  /**
-   * Which side of the screen (1 right, -1 left) both the ledge and the ground it stands on
-   * reach, so it can climb from one to the other; 0 when there is none.
-   */
-  private wallBeside(l: Ledge, g: Ground): 1 | -1 | 0 {
-    const s = this.d.world.screenAt({ x: (l.x0 + l.x1) / 2, y: l.y })
-    if (s.id !== this.d.world.screenAt(this.position()).id) return 0
-    const left = s.workArea.x
-    const right = left + s.workArea.width
-    const half = this.halfWidth(s)
-    // A line stopping a little short of the side (a scrollbar, a margin) is a short step away.
-    if (l.x1 >= right - half && g.max >= right - half - 6) return 1
-    if (l.x0 <= left + half && g.min <= left + half + 6) return -1
-    return 0
-  }
-
-  /** Walk to the side of the screen, climb up it, and step onto the ledge at the top. */
-  private climbTo(target: Ledge, side: 1 | -1): void {
+  /** Walk to the wall, climb it paw over paw, and get over the top onto the ledge. */
+  private climbUp(target: Ledge, wallX: number): void {
     const p = this.position()
     const g = this.groundAt(p)
     if (!g) return this.fallFrom(p, 0, 0)
-    const s = this.d.world.screenAt(p)
-    const half = this.halfWidth(s)
-    const wallX = side > 0 ? s.workArea.x + s.workArea.width : s.workArea.x
-    const foot = side > 0 ? g.max : g.min
-    this.walkTo(foot, Math.abs(foot - p.x) > 400, (at) => {
-      // Clinging to the side, body upright, its middle where its feet were.
-      const from = at.y - half
-      const to = target.y - half
-      const speed = this.d.pet.speed.walk * TUNING.climbSpeed
-      const ms = (Math.max(0, from - to) / speed) * 1000
+    const x = clamp(wallX, g.min, g.max)
+    this.walkTo(x, Math.abs(x - p.x) > 300, (at) => {
+      const s = this.d.world.screenAt(at)
+      // Its feet when its head is over the edge.
+      const top = target.y + this.d.pet.frameHeight * this.scale(s) * 0.7
+      const ms = (Math.max(0, at.y - top) / TUNING.climbSpeed) * 1000
       const now = this.d.now()
       this.enter('climb')
-      this.set(
-        'climb',
-        { kind: 'line', x: wallX, y: from, vx: 0, vy: -speed, t0: now, t1: now + ms },
-        side
-      )
+      this.set('climb', {
+        kind: 'line',
+        x: at.x,
+        y: at.y,
+        vx: 0,
+        vy: -TUNING.climbSpeed,
+        t0: now,
+        t1: now + ms
+      })
       this.after(ms, () => {
-        // Over the top, if the ledge is still there; otherwise it lets go.
-        const now = this.d.world.ledges().find((l) => sameLedge(l, target))
-        if (!now) return this.fallFrom({ x: wallX - side * half, y: to + half }, -side * 120, 0)
-        const lg = ledgeGround(now, half)
-        const step = { x: clamp(wallX - side * half * 1.2, lg.min, lg.max), y: now.y }
-        this.enter('idle')
-        this.set('sit', { kind: 'still', x: step.x, y: step.y }, side > 0 ? -1 : 1)
-        this.after(this.rand(2500, 6000), () => this.decide())
+        const there = this.d.world.ledges().find((l) => sameLedge(l, target))
+        if (!there) return this.fallFrom({ x: at.x, y: top }, 0, 0)
+        const lg = ledgeGround(there, this.half())
+        this.d.onEvent?.('climbed')
+        this.touchDown({ x: clamp(at.x, lg.min, lg.max), y: there.y })
       })
     })
   }
@@ -978,24 +1051,38 @@ export class Cat {
     const land = clamp(p.x, lg.min, lg.max)
     const takeoff = clamp(land, g.min, g.max)
     this.walkTo(takeoff, false, (at) => {
+      // Getting ready: a low crouch, eyes on the spot.
       this.enter('crouch')
       this.set('crouch', { kind: 'still', x: at.x, y: at.y }, land >= at.x ? 1 : -1)
-      this.after(this.rand(300, 600), () => {
-        // The ledge may have moved while it got ready.
-        const now = this.d.world.ledges().find((l) => sameLedge(l, target) || l.win === target.win)
-        if (!now) return this.idle(undefined, at)
+      this.after(this.rand(450, 800), () => {
+        // The same ledge, wherever it is now (its window may have moved), or nothing.
+        const now = this.d.world
+          .ledges()
+          .filter((l) => l.win === target.win && l.kind === target.kind)
+          .sort((a, b) => Math.abs(a.y - target.y) - Math.abs(b.y - target.y))[0]
+        const rise = now ? at.y - now.y : 0
+        if (!now || Math.abs(now.y - target.y) > 30 || rise <= 0 || rise > TUNING.grabUp)
+          return this.idle(undefined, at)
         const lg2 = ledgeGround(now, this.half())
         this.leapOnto(at, clamp(land, lg2.min, lg2.max), now.y)
       })
     })
   }
 
-  /** The jump itself: up and over, coming down onto height `ty` at `tx`. */
+  /**
+   * The jump: up and over, coming down onto height `ty` at `tx`. Too high to land on outright,
+   * it jumps so its front paws reach the edge, hangs on, and pulls itself up.
+   */
   private leapOnto(from: Point, tx: number, ty: number): void {
     const rise = from.y - ty
-    const vy = -Math.sqrt(2 * GRAVITY * (Math.max(rise, 0) + 40))
-    const air = (-vy + Math.sqrt(Math.max(0, vy * vy - 2 * GRAVITY * rise))) / GRAVITY
     const s = this.d.world.screenAt(from)
+    const body = this.bodyHeight(s)
+    const grab = rise > TUNING.jumpUp
+    // Landing on it: the top of the arc a little above. Grabbing it: paws just reach the edge.
+    const top = grab ? rise - body * 0.9 : rise + 40
+    const vy = -Math.sqrt(2 * GRAVITY * Math.max(top, 30))
+    const up = -vy / GRAVITY
+    const air = grab ? up : (-vy + Math.sqrt(Math.max(0, vy * vy - 2 * GRAVITY * rise))) / GRAVITY
     const [minX, maxX] = this.d.world.walkRange(s, this.halfWidth(s))
     const vx = (tx - from.x) / air
     const motion: FallMotion = {
@@ -1005,16 +1092,56 @@ export class Cat {
       vx,
       vy,
       t0: this.d.now(),
-      floorY: ty,
+      floorY: grab ? from.y : ty,
       minX: Math.min(minX, tx, from.x),
       maxX: Math.max(maxX, tx, from.x)
     }
     this.enter('jump')
     this.set('pounce', motion, vx > 1 ? 1 : vx < -1 ? -1 : this.state.facing)
+    if (grab) return this.after(air * 1000, () => this.hangOn(tx, ty))
     const landed = positionAt(motion, Infinity, this.d.cursor())
     this.after(fallSeconds(motion) * 1000, () =>
-      this.land(landed, () => this.idle(this.rand(2500, 6000), landed))
+      this.land(landed, () => {
+        this.d.onEvent?.('jumped')
+        this.touchDown(landed)
+      })
     )
+  }
+
+  /** A soft landing: a moment low on its legs, then on with its day. */
+  private touchDown(at: Point, then?: () => void): void {
+    this.enter('crouch')
+    this.set('crouch', { kind: 'still', x: at.x, y: at.y })
+    this.after(220, () => (then ? then() : this.idle(this.rand(2500, 6000), at)))
+  }
+
+  /** Front paws on the edge at (x, edgeY), body hanging below; then a scramble up. */
+  private hangOn(x: number, edgeY: number): void {
+    const s = this.d.world.screenAt({ x, y: edgeY })
+    const body = this.bodyHeight(s)
+    this.enter('climb')
+    this.set('hang', { kind: 'still', x, y: edgeY })
+    this.after(this.rand(350, 650), () => {
+      // Still there? Then pull up: back legs scrabbling, body rising over the edge.
+      if (!this.groundAt({ x, y: edgeY })) return this.fallFrom({ x, y: edgeY + body }, 0, 0)
+      const ms = 520
+      const now = this.d.now()
+      this.set('climb', {
+        kind: 'line',
+        x,
+        y: edgeY + body * 0.75,
+        vx: 0,
+        vy: -(body * 0.75) / (ms / 1000),
+        t0: now,
+        t1: now + ms
+      })
+      this.after(ms, () =>
+        this.land({ x, y: edgeY }, () => {
+          this.d.onEvent?.('pulled_up')
+          this.touchDown({ x, y: edgeY })
+        })
+      )
+    })
   }
 
   /** Walk to the end of the ledge it is on and hop off, landing on whatever is below. */
@@ -1022,7 +1149,349 @@ export class Cat {
     const p = this.position()
     const g = this.groundAt(p)
     if (!g?.ledge) return then ? then() : this.idle()
-    this.walkTo(dir > 0 ? g.max : g.min, false, (at) => this.fallFrom(at, dir * 260, -320, then))
+    this.walkTo(dir > 0 ? g.max : g.min, false, (at) =>
+      this.fallFrom(at, dir * 260, -320, then, true, 'pounce')
+    )
+  }
+
+  // ---------- things to play with ----------
+
+  /** A thing falls (or is batted) from `from`, landing on the first open ledge below. */
+  private dropThing(t: Thing, from: Point, vx: number, vy: number): void {
+    const s = this.d.world.screenAt(from)
+    const [minX, maxX] = this.d.world.walkRange(s, THING_HALF)
+    const start = { x: clamp(from.x, minX, maxX), y: Math.min(from.y, this.d.world.floorY(s)) }
+    const land = this.d.world.landing(start, vx, vy, minX, maxX, THING_HALF)
+    const motion: FallMotion = {
+      kind: 'fall',
+      x: start.x,
+      y: start.y,
+      vx,
+      vy,
+      t0: this.d.now(),
+      floorY: land.y,
+      minX,
+      maxX
+    }
+    t.motion = motion
+    const drop = land.y - start.y
+    const air = fallSeconds(motion)
+    const hit = vy + GRAVITY * air // how fast it comes down
+    this.set(this.state.anim, this.state.motion)
+    this.d.setTimer(() => {
+      if (!this.things.includes(t) || t.motion !== motion) return
+      const at = positionAt(motion, Infinity, this.d.cursor())
+      t.motion = { kind: 'still', x: at.x, y: at.y }
+      // A mug of coffee that falls far enough does not land well.
+      if (t.kind === 'coffee' && drop > 120) {
+        t.kind = 'spilled'
+        this.d.onEvent?.('spilled')
+        return this.set(this.state.anim, this.state.motion)
+      }
+      // Bounce, if it is bouncy and came down hard enough.
+      const up = hit * (BOUNCE[t.kind] ?? 0)
+      if (up > 120) return this.dropThing(t, at, vx * 0.7, -up)
+      // Then roll (or slide) along until friction stops it; over the edge, it falls.
+      const speed = Math.abs(vx)
+      const friction = FRICTION[t.kind] ?? 900
+      if (speed > 40 && friction < Infinity)
+        return this.slide(t, vx > 0 ? 1 : -1, (speed * speed) / (2 * friction), false, speed)
+      this.bumpFrom(t)
+      this.set(this.state.anim, this.state.motion)
+    }, air * 1000)
+  }
+
+  /** Things lying in its path: as it passes, it may kick them along (on purpose or not). */
+  private kickOnTheWay(from: Point, toX: number, g: Ground, speed: number, run: boolean): void {
+    const dir: 1 | -1 = toX >= from.x ? 1 : -1
+    const walk = this.state.motion
+    for (const t of this.things) {
+      if (t.motion.kind !== 'still') continue
+      const at = this.thingAt(t)
+      const ahead = (at.x - from.x) * dir
+      const short = (toX - at.x) * dir // it stops before reaching things it is walking to
+      if (Math.abs(at.y - g.y) > 3 || ahead < 6 || short < 20) continue
+      if (this.d.random() > (run ? 0.7 : 0.35) * Math.min(2, this.tp.mischief)) continue
+      this.d.setTimer(
+        () => {
+          if (this.state.motion !== walk || !this.things.includes(t) || t.motion.kind !== 'still')
+            return
+          const now = this.thingAt(t)
+          this.dropThing(t, now, dir * this.rand(140, 240) * (run ? 1.5 : 1), -this.rand(60, 140))
+        },
+        (ahead / speed) * 1000
+      )
+    }
+  }
+
+  /** A thing came to rest: anything it landed against gets pushed along a little. */
+  private bumpFrom(t: Thing): void {
+    const at = this.thingAt(t)
+    for (const o of this.things) {
+      if (o === t || o.motion.kind !== 'still') continue
+      const p = this.thingAt(o)
+      if (Math.abs(p.y - at.y) > 3 || Math.abs(p.x - at.x) > THING_HALF * 1.6) continue
+      const dir: 1 | -1 = p.x >= at.x ? 1 : -1
+      this.slide(o, dir, this.rand(18, 34), false)
+    }
+  }
+
+  private thingAt(t: Thing): Point {
+    return positionAt(t.motion, this.d.now(), this.d.cursor())
+  }
+
+  /** Windows moved or went away: things on them ride along, or fall. */
+  private thingsMoved(moved: Map<number, Point>): void {
+    for (const t of this.things) {
+      if (t.motion.kind !== 'still') continue
+      const at = this.thingAt(t)
+      const g = this.d.world.groundAt(at, THING_HALF)
+      const on = g?.ledge
+      if (on && moved.has(on.win)) {
+        const d = moved.get(on.win)!
+        t.motion = { kind: 'still', x: at.x + d.x, y: at.y + d.y }
+      } else if (!g) this.dropThing(t, at, 0, 0)
+    }
+  }
+
+  private itemViews(): ItemView[] {
+    const out: ItemView[] = this.things.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      motion: t.motion,
+      carried: false
+    }))
+    if (this.carrying)
+      out.push({
+        id: this.carrying.id,
+        kind: this.carrying.kind,
+        motion: this.carrying.motion,
+        carried: true
+      })
+    return out
+  }
+
+  /**
+   * Something lying where it can walk to: eat a fish, bat a toy about, carry a sock off, push a
+   * mug off the ledge. Or, carrying something, put it down (or bring it to JM). True when it
+   * started something.
+   */
+  private tryThings(): boolean {
+    if (this.carrying) return this.putDown()
+    if (this.inside || this.state.laser) return false
+    const p = this.position()
+    const g = this.groundAt(p)
+    if (!g) return false
+    const near = this.things
+      .filter((t) => t.motion.kind === 'still' && ITEM_USE[t.kind] !== 'none')
+      .map((t) => ({ t, at: this.thingAt(t) }))
+      .filter(({ at }) => Math.abs(at.y - g.y) < 3 && at.x >= g.min - 30 && at.x <= g.max + 30)
+      .sort((a, b) => Math.abs(a.at.x - p.x) - Math.abs(b.at.x - p.x))[0]
+    if (!near) return false
+    const use = ITEM_USE[near.t.kind]
+    const hungry = this.getStats().hunger > 25
+    // A greedy cat eats a snack even when it is not hungry.
+    if (use === 'eat' && !hungry && this.d.random() > 0.3 * this.tp.food) return false
+    if (use === 'push' && !g.ledge) return false // on the floor there is nowhere to push it to
+    const lean = use === 'play' ? this.tp.play : use === 'push' ? this.tp.mischief : this.tp.food
+    if (this.d.random() > Math.min(0.95, THING_INTEREST * lean)) return false
+    const { t, at } = near
+    const side: 1 | -1 = at.x >= p.x ? 1 : -1
+    const reach = this.halfWidth(this.d.world.screenAt(p)) * 0.8
+    switch (use) {
+      case 'eat':
+        this.walkTo(at.x - side * reach, false, (to) => this.eatThing(t, side, to))
+        return true
+      case 'play':
+        // A toy mouse sometimes gets the full treatment: pounced on, hugged and bunny-kicked.
+        if (t.kind === 'mouse' && this.d.random() < 0.45 * this.tp.play) {
+          this.walkTo(at.x - side * reach, false, (to) => this.wrestle(t, side, to))
+          return true
+        }
+        this.walkTo(at.x - side * reach, this.d.random() < 0.4, (to) => this.bat(t, side, to))
+        return true
+      case 'carry':
+        this.walkTo(at.x - side * reach * 0.6, false, (to) => this.pickUp(t, side, to))
+        return true
+      case 'push': {
+        // From the side away from the nearer end, so it goes over the edge.
+        const out: 1 | -1 = g.max - at.x < at.x - g.min ? 1 : -1
+        this.walkTo(at.x - out * reach, false, (to) => this.pushOff(t, out, to))
+        return true
+      }
+    }
+    return false
+  }
+
+  private stillThere(t: Thing, at: Point): boolean {
+    return (
+      this.things.includes(t) &&
+      t.motion.kind === 'still' &&
+      Math.abs(this.thingAt(t).x - at.x) < 60
+    )
+  }
+
+  private eatThing(t: Thing, side: 1 | -1, at: Point): void {
+    if (!this.stillThere(t, at)) return this.idle(undefined, at)
+    this.enter('eat')
+    this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(this.rand(3000, 4500), () => {
+      this.things = this.things.filter((x) => x !== t)
+      this.affect({ hunger: -40, affection: 3 })
+      this.d.onEvent?.('ate_snack', t.kind)
+      this.purr(1500, at)
+      this.chirp('fed', true)
+    })
+  }
+
+  /** A crouch, a swipe, and the toy goes flying; it may well chase it. */
+  private bat(t: Thing, side: 1 | -1, at: Point): void {
+    if (!this.stillThere(t, at)) return this.idle(undefined, at)
+    this.enter('crouch')
+    this.set('crouch', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(this.rand(350, 700), () => {
+      if (!this.stillThere(t, at)) return this.idle(undefined, at)
+      this.dropThing(t, this.thingAt(t), side * this.rand(160, 320), -this.rand(140, 300))
+      this.d.onEvent?.('played', t.kind)
+      this.affect({ energy: -1 })
+      this.enter('pounce')
+      this.set('pounce', { kind: 'still', x: at.x, y: at.y }, side)
+      this.after(300, () => this.idle(this.rand(600, 1500), at))
+    })
+  }
+
+  /** Pounce on it, roll onto its side hugging it, and kick it with both back feet. */
+  private wrestle(t: Thing, side: 1 | -1, at: Point): void {
+    if (!this.stillThere(t, at)) return this.idle(undefined, at)
+    this.enter('crouch')
+    this.set('crouch', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(this.rand(400, 700), () => {
+      if (!this.stillThere(t, at)) return this.idle(undefined, at)
+      const on = { x: this.thingAt(t).x - side * 10, y: at.y }
+      this.things = this.things.filter((x) => x !== t)
+      this.carrying = t // held in its front paws
+      this.enter('kick')
+      this.set('kick', { kind: 'still', x: on.x, y: on.y }, side)
+      this.d.onEvent?.('played', t.kind)
+      this.after(this.rand(2500, 4500), () => {
+        // Done with it: let go and give it one last swat.
+        this.carrying = null
+        this.things.push(t)
+        this.dropThing(
+          t,
+          { x: on.x + side * 14, y: on.y - 4 },
+          side * this.rand(150, 260),
+          -this.rand(120, 200)
+        )
+        this.affect({ energy: -2, affection: 0.5 })
+        this.idle(this.rand(800, 1600), on)
+      })
+    })
+  }
+
+  /** Down to it, and up it comes, in its mouth. */
+  private pickUp(t: Thing, side: 1 | -1, at: Point): void {
+    if (!this.stillThere(t, at)) return this.idle(undefined, at)
+    this.enter('eat') // head down to it
+    this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(600, () => {
+      if (!this.stillThere(t, at)) return this.idle(undefined, at)
+      this.things = this.things.filter((x) => x !== t)
+      this.carrying = t
+      this.d.onEvent?.('carried', t.kind)
+      // Off with it: a wander, or straight to JM as a present.
+      if (this.d.random() < 0.5) {
+        this.gifting = true
+        return this.comeHere()
+      }
+      this.wander(false)
+    })
+  }
+
+  private gifting = false
+  private rodeAt = -Infinity
+
+  /** Put down what it carries (at JM's feet, if it was a present). True when it did. */
+  private putDown(): boolean {
+    const t = this.carrying
+    if (!t) return false
+    const p = this.position()
+    this.dropCarried()
+    if (this.gifting) {
+      this.gifting = false
+      this.d.onEvent?.('gift', t.kind)
+      this.say(meowFor('begging', this.d.random))
+      this.lookUp()
+      return true
+    }
+    this.idle(this.rand(2000, 4000), p)
+    return true
+  }
+
+  /** Let go of what is in its mouth, where it is. */
+  private dropCarried(): void {
+    const t = this.carrying
+    if (!t) return
+    this.carrying = null
+    const p = this.position()
+    const s = this.d.world.screenAt(p)
+    const mouth = { x: p.x + this.state.facing * this.halfWidth(s) * 0.7, y: p.y - 4 }
+    this.things.push(t)
+    this.dropThing(t, mouth, 0, 0)
+  }
+
+  /** The famous one: a look at JM, then a slow paw, and over the edge it goes. */
+  private pushOff(t: Thing, out: 1 | -1, at: Point): void {
+    if (!this.stillThere(t, at)) return this.idle(undefined, at)
+    const c = this.cursorInfo.p
+    this.enter('idle')
+    this.set('watch', { kind: 'still', x: at.x, y: at.y }, c.x >= at.x ? 1 : -1)
+    this.after(this.rand(900, 1600), () => {
+      if (!this.stillThere(t, at)) return this.idle(undefined, at)
+      this.enter('crouch')
+      this.set('crouch', { kind: 'still', x: at.x, y: at.y }, out)
+      this.after(350, () => {
+        if (!this.stillThere(t, at)) return this.idle(undefined, at)
+        this.slide(t, out, this.rand(40, 90), true)
+        this.idle(this.rand(1500, 3000), at)
+      })
+    })
+  }
+
+  /** Pushed along its ledge by `dist`; past the end, it goes over the edge and falls. */
+  private slide(t: Thing, dir: 1 | -1, dist: number, byCat = true, speed = 0): void {
+    const from = this.thingAt(t)
+    const ledge = this.d.world.groundAt(from, THING_HALF)?.ledge ?? null
+    const edge = ledge ? (dir > 0 ? ledge.x1 : ledge.x0) : null
+    if (edge === null || (dir > 0 ? from.x + dist >= edge : from.x - dist <= edge)) {
+      this.dropThing(
+        t,
+        { x: (edge ?? from.x) + dir * 2, y: from.y },
+        dir * Math.max(120, speed * 0.6),
+        -20
+      )
+      if (byCat) this.d.onEvent?.('knocked_item', t.kind)
+      return
+    }
+    // Slowing to a stop takes twice as long as going at full speed would.
+    const ms = speed > 0 ? Math.min(1400, Math.max(150, ((2 * dist) / speed) * 1000)) : 350
+    const now = this.d.now()
+    const motion: Motion = {
+      kind: 'line',
+      x: from.x,
+      y: from.y,
+      vx: (dir * dist) / (ms / 1000),
+      t0: now,
+      t1: now + ms
+    }
+    t.motion = motion
+    this.set(this.state.anim, this.state.motion)
+    this.d.setTimer(() => {
+      if (t.motion !== motion) return
+      t.motion = { kind: 'still', x: from.x + dir * dist, y: from.y }
+      if (!byCat) this.bumpFrom(t)
+      this.set(this.state.anim, this.state.motion)
+    }, ms)
   }
 
   // ---------- mischief ----------
@@ -1052,7 +1521,8 @@ export class Cat {
       }
     }
 
-    if (now < this.mischiefReadyAt || this.d.random() > TUNING.mischiefChance) return false
+    if (now < this.mischiefReadyAt || this.d.random() > TUNING.mischiefChance * this.tp.mischief)
+      return false
     const naughty = ['bored', 'grumpy', 'sulky', 'playful', 'clingy'].includes(this.mood())
     if (!naughty && m.idleSeconds() < 30) return false
     const on = this.onLedge
@@ -1247,7 +1717,7 @@ export class Cat {
     const s = this.d.world.screenAt(p)
     const g = this.groundAt(p) ?? this.d.world.floorGround(s, this.halfWidth(s))
     const tx = clamp(clamp(c.x, p.x - TUNING.leapMaxX, p.x + TUNING.leapMaxX), g.min, g.max)
-    const height = clamp(g.y - c.y - this.bodyHeight(s) * 0.5, 24, 320)
+    const height = clamp(g.y - c.y - this.bodyHeight(s) * 0.5, 24, 190)
     const vy = -Math.sqrt(2 * GRAVITY * height)
     const air = (2 * -vy) / GRAVITY
     const vx = (tx - p.x) / air
@@ -1304,14 +1774,16 @@ export class Cat {
   // ---------- food ----------
 
   /** Food in a bowl beside it, on whatever it is standing on (even up on a window). */
-  private feed(): void {
+  private feed(
+    food: Food = FOODS[Math.floor(this.d.random() * FOODS.length) % FOODS.length]
+  ): void {
     const p = this.position()
     const s = this.d.world.screenAt(p)
     const g = this.groundAt(p) ?? this.d.world.floorGround(s, this.halfWidth(s))
     const gap = this.halfWidth(s) * 2.2
     let x = p.x + this.state.facing * gap
     if (x < g.min || x > g.max) x = p.x - this.state.facing * gap
-    this.setBowl({ x: clamp(x, g.min, g.max), y: g.y, full: true })
+    this.setBowl({ x: clamp(x, g.min, g.max), y: g.y, full: true, food })
     this.goEat()
   }
 
@@ -1322,7 +1794,7 @@ export class Cat {
     // A bowl left somewhere it is not (another window, the floor below): bring it over.
     if (Math.abs(bowl.y - p.y) > 3) {
       if (!this.groundAt(p)) return this.settle() // in the air or on a wall: land first
-      return this.feed()
+      return this.feed(bowl.food)
     }
     const s = this.d.world.screenAt({ x: bowl.x, y: bowl.y - 1 })
     const side: 1 | -1 = bowl.x >= p.x ? 1 : -1
@@ -1335,8 +1807,9 @@ export class Cat {
     this.enter('eat')
     this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
     this.after(this.rand(5000, 7000), () => {
-      this.affect({ hunger: -60, affection: 6 })
-      this.d.onEvent?.('fed')
+      const food = this.bowl?.food ?? 'kibble'
+      this.affect({ hunger: -FOOD_FILLS[food], affection: 6 })
+      this.d.onEvent?.('fed', food)
       if (this.bowl) this.setBowl({ ...this.bowl, full: false }, 15_000)
       this.purr(2000, at)
       this.chirp('fed', true)
@@ -1408,7 +1881,18 @@ export class Cat {
   // ---------- falling ----------
 
   /** Fall (or hop) from `p`, landing on the first open ledge in the way, or the floor. */
-  private fallFrom(p: Point, vx: number, vy: number, then?: () => void): void {
+  /**
+   * `anim` is how it looks on the way down: 'fall' (dropped or tossed: it twists to land on its
+   * feet) or 'pounce' (a hop it meant to make).
+   */
+  private fallFrom(
+    p: Point,
+    vx: number,
+    vy: number,
+    then?: () => void,
+    bouncy = true,
+    anim: AnimName = 'fall'
+  ): void {
     const s = this.d.world.screenAt(p)
     const half = this.halfWidth(s)
     const floorY = this.d.world.floorY(s)
@@ -1428,10 +1912,17 @@ export class Cat {
     }
     const facing = vx > 30 ? 1 : vx < -30 ? -1 : this.state.facing
     this.enter('fall')
-    this.set('fall', motion, facing)
+    this.set(anim, motion, facing)
     const landed = positionAt(motion, Infinity, this.d.cursor())
-    this.after(fallSeconds(motion) * 1000, () =>
-      this.land(landed, then ?? (() => this.idle(this.rand(2500, 5000), landed)))
+    const air = fallSeconds(motion)
+    const hit = vy + GRAVITY * air // how fast it comes down
+    this.after(air * 1000, () =>
+      this.land(landed, () => {
+        // A hard landing: a little bounce first (a toss, or a long way down).
+        if (bouncy && hit > 900)
+          return this.fallFrom(landed, vx * 0.3, -Math.min(260, hit * 0.18), then, false, 'pounce')
+        this.touchDown(landed, then)
+      })
     )
   }
 
@@ -1452,6 +1943,11 @@ export class Cat {
   /** What it stands on at `p` (default: where it is now), or null in the air. */
   private groundAt(p: Point = this.position()): Ground | null {
     return this.d.world.groundAt(p, this.halfWidth(this.d.world.screenAt(p)))
+  }
+
+  /** Its personality's nudges (an average cat when there is no profile). */
+  private get tp(): Temper {
+    return this.d.temper?.() ?? AVERAGE
   }
 
   private half(): number {
@@ -1533,6 +2029,7 @@ export class Cat {
       bed: this.bed ? { ...this.bed } : null,
       drowsy: this.drowsy,
       cover,
+      items: this.itemViews(),
       seq: this.state.seq + 1
     }
     this.d.emit(this.state)

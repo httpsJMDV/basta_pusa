@@ -109,13 +109,14 @@ The cursor is JM. The cat reacts to it instantly, with no AI involved:
 
 ## Real cat sounds
 
-`pets/cat/sounds/` holds 26 short recordings of real cats (meows, demanding meows, mews, trills,
+`pets/cat/sounds/` holds 21 short recordings of real cats (meows, demanding meows, mews, trills,
 purrs, hisses and two purr loops), all CC0, public domain or CC BY. Sources and cuts are in
 [pets/cat/sounds/CREDITS.md](pets/cat/sounds/CREDITS.md). `config.json` lists them under
 `sounds`, by kind. Each word in a speech bubble plays a random clip of its kind, a little faster
 or slower each time, rising at the end for a question; CAPS picks a demanding meow. Stroking the
 cat plays a soft purr loop (a sleepier one when drowsy). A kind with no clip falls back to the
-made-up Web Audio sound.
+made-up Web Audio sound. `voice` in `config.json` plays it higher and quicker (a kitten-like
+voice): pitch 1.26, purrs 1.12.
 
 ## What works (Phase 6: the free cat)
 
@@ -137,10 +138,42 @@ made-up Web Audio sound.
   no mouse or keyboard) and bring it back 40-120 s later, or pause the YouTube video it sits in
   (media play/pause key) and play it again 8-25 s later. It cannot close anything: there is no
   code for that.
-- **Climbing**: a line too high to jump to that reaches (or nearly reaches) a side of the screen
-  can be climbed: it runs to that side, climbs straight up the edge, and steps onto the line. If
-  the line is gone when it gets there, it lets go and falls. With no climbing art in the pet pack,
-  the walk is drawn turned on its side. Dev switch `PUSA_OPEN=climb` makes it climb 12 s in.
+- **Going up**: it climbs line by line, like stairs: a crouch, a leap, a soft landing (up to
+  180 px, about 2.5 times its height; 180 px across). A line a little too high to land on (up
+  to 250 px) it leaps at, catches with its front paws, hangs from
+  for a moment and pulls itself up onto. If the line is gone by then, it drops.
+- **Skins** (menu → **Skin**): Classic, Christmas (Santa hat, scarf), Halloween (black cat, witch
+  hat, amber eyes), Valentine's (white cat, pink bow), Summer (sunglasses, flower), or Seasonal,
+  which picks by the date (summer is March-May). Each is its own pixel sheet drawn by
+  `npm run sprites` and listed under `skins` in `config.json`. Walking has 8 frames, sitting
+  sways its tail over 4 and sleeping breathes over 4.
+- **Things and food**: menu → Give drops a fish, a mug of coffee, a ball of yarn, a toy mouse or
+  a sock from the cursor (or above the cat); it falls onto whatever is below. The cat eats
+  fish, bats toys about, carries socks off in its mouth (sometimes as a present for JM), and
+  pushes things along a ledge until they go over the edge; a mug that falls far spills. Feed
+  offers kibble, fish, tuna, chicken, shrimp or milk (each fills it differently), served in a
+  new pixel bowl. Pictures in `pets/cat/items.png` (`npm run sprites`), layout in
+  `src/shared/items.ts`.
+- **Climbing walls**: the screen look also finds long vertical edges (panel dividers). A line
+  too high to jump to, with a wall running up to it, gets climbed paw over paw (seen from behind)
+  and pulled over.
+- **Achievements**: 20, each earned by the cat itself (petted 100 times, slept 10 hours, climbed
+  15 walls, spilled 5 mugs...), each unlocking a skin (Tuxedo, Siamese, Ninja, Astronaut,
+  Pirate, Chef, Wizard, Golden...). Kept in `achievements.json` in AppData; a Windows
+  notification says when one is earned. List in `src/shared/achievements.ts`.
+- **The menu**: its own window in the portfolio style (`src/renderer/src/menu`), from the tray or
+  by right-clicking the cat, with a Skins & achievements page showing progress.
+- Dev switches: `PUSA_OPEN=things` drops things near the cat 9 s in; `PUSA_OPEN=menu` opens
+  the menu and saves a picture of it to `PUSA_MENU_OUT`.
+- **Physics**: things bounce (yarn a lot, a fish hardly), then roll or slide to a stop (and off an
+  edge); something that lands against another pushes it along; walking past things, the cat may
+  kick them. A big fall or a toss makes the cat bounce once, then land in a crouch. Dropped or
+  tossed, it twists in the air to land on its feet; hops it means stay upright.
+- **Bunny-kicks**: a toy mouse sometimes gets pounced on, hugged and kicked with both back feet.
+- **Personality**: the traits, likes and dislikes from setup lean what the body does
+  (`src/shared/personality.ts`): lazy naps more, curious explores more, chaotic or "likes
+  knocking things over" makes more mischief, clingy follows, shy hides longer, greedy goes for
+  food, "dislikes being picked up" minds being carried. The AI already uses every setup answer.
 - **Games are left alone**: a program filling the whole screen that is not an everyday app
   (browsers, VS Code, Office, Discord, Spotify and so on, see `EVERYDAY_APPS`) gets no ledges,
   no line search and no pranks.
