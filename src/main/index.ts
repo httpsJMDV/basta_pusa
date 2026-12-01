@@ -5,6 +5,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Notification,
   powerMonitor,
   screen,
   session,
@@ -12,20 +13,35 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent
 } from 'electron'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { electronApp, is } from '@electron-toolkit/utils'
 import trayIcon from '../../resources/tray.png?asset'
 import appIcon from '../../resources/icon.png?asset'
-import type { DiaryInfo, MeetResult, PetProfile, Rect, SetupInfo, SoulCard } from '../shared/types'
+import type {
+  DiaryInfo,
+  MeetResult,
+  MenuAction,
+  MenuCommand,
+  MenuData,
+  PetProfile,
+  Rect,
+  SetupInfo,
+  SoulCard
+} from '../shared/types'
 import { profileProblems } from '../shared/petOptions'
+import { FOODS, GIVABLE } from '../shared/items'
+import { temperOf } from '../shared/personality'
+import { SKINS, isSkinChoice } from '../shared/skins'
+import { AchievementTracker, loadAchievements, saveAchievements } from './achievements'
 import { AppWindow } from './appWindow'
 import { Cat, type CursorInfo } from './body/cat'
-import { World, type Ledge, type Screen, type Win } from './body/world'
+import { World, type Ledge, type Screen, type Wall, type Win } from './body/world'
 import { CursorWatcher } from './cursor'
 import { readEnvFile } from './env'
 import { Overlays } from './overlays'
 import { activeProgram, friendlyAppName } from './pc/activeApp'
-import { SteadyLines, findLines } from './pc/screenLines'
+import { SteadyLines, findLines, findWalls } from './pc/screenLines'
 import {
   EVERYDAY_APPS,
   listWindows,
@@ -43,7 +59,8 @@ import { DEFAULT_PROFILE, cardFromAi, fallbackCard, sanitizeProfile } from './so
 import { cardMessages, journalMessages } from './soul/prompt'
 import { Soul } from './soul/soul'
 import { CHATTY } from './soul/speech'
-import { buildMenu, createTray, updateTooltip, type TrayActions } from './tray'
+import { createTray, mindLine, updateTooltip, type TrayActions } from './tray'
+import { MenuWindow } from './menuWindow'
 import { Talk } from './voice/talk'
 import { TalkBar } from './voice/talkBar'
 
@@ -71,12 +88,12 @@ function readScreens(): Screen[] {
   }))
 }
 
-type Page = 'index' | 'setup' | 'diary' | 'talk'
+type Page = 'index' | 'setup' | 'diary' | 'talk' | 'menu'
 
-/** Loads a page of the renderer: the dev server while developing, the built file otherwise. */
 /** Shortest line inside a window worth standing on, in DIPs. */
 const LINE_MIN = 150
 
+/** Loads a page of the renderer: the dev server while developing, the built file otherwise. */
 function loadPage(win: BrowserWindow, page: Page, hash = ''): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (is.dev && devUrl)
@@ -153,6 +170,30 @@ function start(): void {
     }
   })
 
+  // Achievements: what the cat does by itself earns it new skins. Kept in AppData.
+  const achievementsPath = join(userData, 'achievements.json')
+  const achievements = new AchievementTracker(
+    loadAchievements(achievementsPath),
+    (d) => {
+      try {
+        saveAchievements(achievementsPath, d)
+      } catch (err) {
+        console.error('Could not save the achievements', err)
+      }
+    },
+    (a) => {
+      const name = profile().name
+      if (Notification.isSupported())
+        new Notification({
+          title: `${name} earned "${a.title}"`,
+          body: `${a.how}. New skin: ${a.skinLabel} (right-click ${name} → Skin).`,
+          icon: appIcon,
+          silent: true
+        }).show()
+      cat.say('mrrrp! ✨')
+    }
+  )
+
   // Stats survive restarts; time away makes the cat hungrier and rested.
   const savePath = join(userData, 'save.json')
   const cat = new Cat({
@@ -167,6 +208,7 @@ function start(): void {
     stats: loadStats(savePath, Date.now()),
     chatty: () => CHATTY[profile().annoyance],
     age: () => profile().age,
+    temper: () => temperOf(profile()),
     mischief: {
       allowed: () => settings.prefs.mischief,
       idleSeconds: () => powerMonitor.getSystemIdleTime(),
@@ -176,9 +218,10 @@ function start(): void {
       restore: restoreWindow,
       playPause: pressPlayPause
     },
-    onEvent: (e) => {
+    onEvent: (e, detail) => {
       soul.note(e)
       journal.record(e, Date.now())
+      achievements.record(e, detail)
     }
   })
 
@@ -465,6 +508,7 @@ function start(): void {
     takePlan: (p) => cat.takePlan(p),
     chat: (said) => soul.chat(said),
     heard: (said) => {
+      achievements.record('talked')
       soul.heard(said)
       journal.record('talked', Date.now())
     },
@@ -536,6 +580,14 @@ function start(): void {
       hidden: cat.current.hidden
     }),
     command: (c) => cat.command(c),
+    feedWith: (food) => cat.feedWith(food),
+    // From the cursor if it is near the cat (right-clicked on it), else just above the cat.
+    give: (kind) => {
+      const c = cursor.last()
+      const p = cat.position()
+      const near = Math.hypot(c.x - p.x, c.y - p.y) < 400
+      cat.give(kind, near ? c : { x: p.x + 70, y: p.y - 160 })
+    },
     setHidden: (hidden) => {
       cat.setHidden(hidden)
       overlays.setVisible(!hidden)
@@ -549,6 +601,15 @@ function start(): void {
     setSounds,
     mischief: () => settings.prefs.mischief,
     setMischief: (on) => settings.setPrefs({ mischief: on }),
+    skin: () => settings.prefs.skin,
+    achievements: () => achievements.get(),
+    setSkin: (skin) => {
+      // A skin it has not earned yet stays locked.
+      const info = SKINS.find((s) => s.id === skin)
+      if (!info || (info.achievement && !achievements.get().earned[info.achievement])) return
+      settings.setPrefs({ skin })
+      overlays.broadcast('prefs', settings.prefs)
+    },
     hasProfile: () => settings.profile !== null,
     mind: () => ({ ...soul.mindState, requestsLeft: groq.status('think').requestsLeft }),
     thinkNow: is.dev ? () => void soul.thinkNow() : undefined,
@@ -563,7 +624,91 @@ function start(): void {
     openDevTools: is.dev ? () => overlays.openDevTools() : undefined,
     quit: () => app.quit()
   }
-  const tray = createTray(trayIcon, actions)
+  // The cat's menu: its own window in the app's style, opened at the cursor.
+  const menu = new MenuWindow(preload, (win) => loadPage(win, 'menu'))
+  const openMenu = (): void => menu.open(screen.getCursorScreenPoint())
+  const fromMenu = (e: IpcMainEvent | IpcMainInvokeEvent): boolean =>
+    e.sender.id === menu.webContentsId
+  ipcMain.handle('menu:data', (e): MenuData | null => {
+    if (!fromMenu(e)) return null
+    const { mood, stats, laser, hidden } = actions.status()
+    return {
+      name: actions.petName(),
+      mood,
+      stats,
+      mind: mindLine(actions.mind()),
+      hotkey: actions.hotkey,
+      laser,
+      hidden,
+      sounds: actions.sounds(),
+      mischief: actions.mischief(),
+      skin: actions.skin(),
+      hasProfile: actions.hasProfile(),
+      dev: is.dev,
+      achievements: actions.achievements()
+    }
+  })
+  ipcMain.on('menu:size', (e, height: unknown) => {
+    if (fromMenu(e) && typeof height === 'number' && Number.isFinite(height)) menu.size(height)
+  })
+  ipcMain.on('menu:close', (e) => {
+    if (fromMenu(e)) menu.hide()
+  })
+  const COMMANDS: MenuCommand[] = [
+    'come',
+    'treat',
+    'laser',
+    'sit',
+    'walk',
+    'sleep',
+    'roll',
+    'dance',
+    'away',
+    'feed'
+  ]
+  ipcMain.on('menu:act', (e, a: MenuAction) => {
+    if (!fromMenu(e) || !a || typeof a !== 'object') return
+    // Settings stay open to show the change; everything else closes the menu.
+    if (!['sounds', 'mischief', 'hidden', 'skin'].includes(a.do)) menu.hide()
+    switch (a.do) {
+      case 'talk':
+        return actions.talk()
+      case 'command':
+        if (COMMANDS.includes(a.command)) actions.command(a.command)
+        return
+      case 'feed':
+        if ((FOODS as readonly string[]).includes(a.food)) actions.feedWith(a.food)
+        return
+      case 'give':
+        if (GIVABLE.some((g) => g.kind === a.kind)) actions.give(a.kind)
+        return
+      case 'skin':
+        if (isSkinChoice(a.skin)) actions.setSkin(a.skin)
+        return
+      case 'hidden':
+        return actions.setHidden(a.on === true)
+      case 'sounds':
+        return actions.setSounds(a.on === true)
+      case 'mischief':
+        return actions.setMischief(a.on === true)
+      case 'diary':
+        return actions.openDiary()
+      case 'setup':
+        return actions.openSetup()
+      case 'think':
+        return actions.thinkNow?.()
+      case 'writeDiary':
+        return actions.writeDiaryNow?.()
+      case 'empty':
+        return actions.simulateEmpty?.()
+      case 'devtools':
+        return actions.openDevTools?.()
+      case 'quit':
+        return actions.quit()
+    }
+  })
+
+  const tray = createTray(trayIcon, actions, openMenu)
 
   ipcMain.handle('overlay:bounds', (e) => overlays.boundsFor(e.sender))
   ipcMain.handle('pet:load', () => pet)
@@ -578,14 +723,12 @@ function start(): void {
     if (typeof distance === 'number' && Number.isFinite(distance))
       cat.stroke(Math.min(Math.max(distance, 0), 2000))
   })
-  ipcMain.on('menu:show', (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)
-    if (win) buildMenu(actions).popup({ window: win })
-  })
+  ipcMain.on('menu:show', () => openMenu())
 
   // ---------- the PC around it ----------
 
   const minute = setInterval(() => {
+    if (started && cat.currentMode === 'sleep') achievements.addSleep(1)
     // The diary counts JM's active minutes and which app had them (by name only).
     if (started) {
       const idleMin = powerMonitor.getSystemIdleTime() / 60
@@ -662,13 +805,12 @@ function start(): void {
   // a look at the screen the cat is on. The picture is only searched for long straight edges in
   // memory, then dropped. A line counts once it is there on two looks in a row.
   const steady = new SteadyLines()
+  const steadyWalls = new SteadyLines() // walls, kept as lines on their side
   let scanning = false
   let scanDisplay = -1
   const scanLines = async (): Promise<void> => {
     if (!started || scanning || cat.current.hidden) return
-    // JM away: nothing is changing on screen (a dev climb test looks anyway).
-    const devLook = is.dev && (process.env.PUSA_OPEN ?? '').includes('climb')
-    if (powerMonitor.getSystemIdleTime() > 120 && !devLook) return
+    if (powerMonitor.getSystemIdleTime() > 120) return // JM away: nothing is changing on screen
     if (world.windows()[0]?.busy) return steady.reset() // a game in front: leave it alone
     scanning = true
     try {
@@ -729,6 +871,30 @@ function start(): void {
         })
       }
       world.setLines(ledges, d.bounds)
+      // Walls to climb: long vertical edges inside a window.
+      const walls: Wall[] = []
+      const upright = steadyWalls.update(
+        findWalls(bitmap, { minLength: LINE_MIN * k, ignore }).map((w) => ({
+          x0: w.y0,
+          x1: w.y1,
+          y: w.x
+        }))
+      )
+      for (const w of upright) {
+        const x = w.y / k + d.bounds.x
+        const y0 = w.x0 / k + d.bounds.y
+        const y1 = w.x1 / k + d.bounds.y
+        const mid = (y0 + y1) / 2
+        const win = world.windowAt({ x: x - 4, y: mid })
+        if (win && world.windowAt({ x: x + 4, y: mid })?.id === win.id)
+          walls.push({
+            win: win.id,
+            x,
+            y0: Math.max(y0, win.rect.y),
+            y1: Math.min(y1, win.rect.y + win.rect.height)
+          })
+      }
+      world.setWalls(walls)
       if (is.dev && process.env.PUSA_DEBUG_LINES)
         console.log(
           `[lines] ${found.length} steady, ${ledges.length} usable:`,
@@ -755,12 +921,26 @@ function start(): void {
     if (open.includes('setup') && settings.profile) actions.openSetup()
     if (open.includes('diary')) actions.openDiary()
     if (open.includes('talk')) setTimeout(() => openTalk('type'), 9000)
-    // climb: up a side of the screen to a line, once lines have been found.
-    if (open.includes('climb'))
-      setTimeout(
-        () => console.log('[dev] climb', cat.devClimb() ? 'started' : 'no line to climb to'),
-        12_000
-      )
+    // menu: opens the menu and saves a picture of it to PUSA_MENU_OUT.
+    if (open.includes('menu'))
+      setTimeout(() => {
+        menu.open({ x: 400, y: 120 })
+        setTimeout(async () => {
+          const image = await menu.capture()
+          const out = process.env.PUSA_MENU_OUT
+          if (image && out) writeFileSync(out, image.toPNG())
+          console.log('[dev] menu saved', out ?? '(set PUSA_MENU_OUT)')
+        }, 1500)
+      }, 9000)
+    // things: a fish, a mug and a ball of yarn dropped near the cat, and tuna in its bowl.
+    if (open.includes('things'))
+      setTimeout(() => {
+        const p = cat.position()
+        cat.give('fish', { x: p.x - 90, y: p.y - 200 })
+        cat.give('coffee', { x: p.x + 110, y: p.y - 260 })
+        cat.give('yarn', { x: p.x + 200, y: p.y - 150 })
+        cat.feedWith('tuna')
+      }, 9000)
     // A preview quits by itself after this many ms, so closing it never touches JM's own cat.
     const quitAfter = Number(process.env.PUSA_QUIT_AFTER)
     if (quitAfter > 0) setTimeout(() => app.quit(), quitAfter)
@@ -779,6 +959,7 @@ function start(): void {
     journal.flush(true)
     globalShortcut.unregisterAll()
     talkBar.destroy()
+    menu.destroy()
     overlays.closeAll()
   })
 }

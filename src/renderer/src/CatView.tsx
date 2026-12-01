@@ -4,9 +4,11 @@ import { Container, Graphics, Sprite, type Ticker } from 'pixi.js'
 import { playSay, setPurring } from './meowPlayer'
 import type { AnimName, CatState, Point, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
+import { isSkinChoice, resolveSkin, type SkinChoice, type SkinId } from '../../shared/skins'
 import { subtract } from '../../shared/rects'
 import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
 import type { FrameSet, LoadedPet } from './pet/loadPet'
+import { ThingsView, type ThingTextures } from './things'
 import {
   BED_LIFT,
   BedView,
@@ -25,6 +27,10 @@ interface Props {
   /** This window's area on the desktop; the cat's coordinates are desktop-wide. */
   bounds: Rect
   pet: LoadedPet
+  /** The same cat in each outfit (classic is `pet`). */
+  skins: Partial<Record<SkinId, LoadedPet>>
+  /** Pictures of toys, snacks and the bowl; null for a pet pack without them. */
+  things: ThingTextures | null
   initial: CatState
 }
 
@@ -38,6 +44,7 @@ interface Effects {
   hearts: Particles
   bubble: FoodBubble
   bowl: BowlView
+  things: ThingsView | null
   laser: LaserDot
   speech: SpeechBubble
   bed: BedView
@@ -47,7 +54,7 @@ interface Effects {
  * Draws the cat from the state the main process sends. React renders this once; after that
  * everything happens in the Pixi tick, so nothing re-renders per frame.
  */
-export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
+export function CatView({ bounds, pet, skins, things, initial }: Props): React.JSX.Element {
   const { app } = useApplication()
   const spriteRef = useRef<Sprite>(null)
   const backRef = useRef<Container>(null)
@@ -76,6 +83,10 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     /** The windows in front last drawn as a mask, so it is only rebuilt when they change. */
     coverKey: '',
     coverMask: null as Graphics | null,
+    /** The look JM picked, and what it is today ('seasonal' changes with the date). */
+    skin: 'classic' as SkinChoice,
+    drawSkin: 'classic' as SkinId,
+    skinCheckedAt: 0,
     /** The last speech bubble that was played out loud, so each one plays once. */
     heardSay: ''
   })
@@ -83,8 +94,11 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
   const scale = pixelScale(pet.config.scale, window.devicePixelRatio)
 
   const frameSet = useCallback(
-    (name: AnimName): FrameSet => pet.anims[resolveAnim(pet.config, name).name]!,
-    [pet]
+    (name: AnimName): FrameSet => {
+      const worn = skins[live.current.drawSkin] ?? pet
+      return worn.anims[resolveAnim(worn.config, name).name]!
+    },
+    [pet, skins]
   )
 
   /** Is this point (window coordinates) on a pixel of the cat? */
@@ -148,8 +162,14 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     const offCursor = window.pusa.onCursor((p) => {
       live.current.cursor = p
     })
-    void window.pusa.prefs().then((p) => (live.current.sounds = p.sounds))
-    const offPrefs = window.pusa.onPrefs((p) => (live.current.sounds = p.sounds))
+    const prefs = (p: { sounds: boolean; skin: SkinChoice }): void => {
+      const L = live.current
+      L.sounds = p.sounds
+      L.skin = isSkinChoice(p.skin) ? p.skin : 'classic'
+      L.skinCheckedAt = 0 // look again now
+    }
+    void window.pusa.prefs().then(prefs)
+    const offPrefs = window.pusa.onPrefs(prefs)
     return () => {
       offState()
       offCursor()
@@ -218,6 +238,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
     const front = frontRef.current!
     const fx: Effects = {
       bowl: new BowlView(back),
+      things: things ? new ThingsView(things, back, front) : null,
       zzz: new Particles(front, zzzStyle),
       hearts: new Particles(front, heartStyle),
       bubble: new FoodBubble(front),
@@ -241,12 +262,13 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       fx.hearts.clear()
       fx.bubble.destroy()
       fx.bowl.destroy()
+      fx.things?.destroy()
       fx.laser.destroy()
       fx.speech.destroy()
       fx.bed.destroy()
       L.fx = null
     }
-  }, [])
+  }, [things])
 
   const tick = useCallback(
     (ticker: Ticker) => {
@@ -268,6 +290,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         fx.bubble.update(false, 0, 0, scale, t)
         fx.speech.update(null, 0, 0, t)
         fx.bowl.update(null, bounds, scale)
+        fx.things?.update([], null, bounds, scale, now, L.cursor, null)
         fx.bed.update(null, bounds, scale)
         fx.laser.update(false, cursorHere)
         setInteractive(false)
@@ -291,6 +314,11 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
           L.nextBlink = t + (st.drowsy ? 1500 + Math.random() * 2000 : 2500 + Math.random() * 4500)
         }
         if (t < L.blinkUntil && pet.anims.blink) name = 'blink'
+      }
+      // Which look: re-checked every few seconds, so 'seasonal' turns over at midnight.
+      if (t - L.skinCheckedAt > 5000) {
+        L.drawSkin = resolveSkin(L.skin, new Date())
+        L.skinCheckedAt = t
       }
       const set = frameSet(name)
       const drawn = frameSet(L.animName)
@@ -320,9 +348,7 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
         sw.vx = 0
       }
       sw.lastX = L.cursor.x
-      // Climbing a wall with no climbing art: the walk, turned so its feet are on the wall.
-      const turned = st.anim === 'climb' && resolveAnim(pet.config, 'climb').name !== 'climb'
-      sprite.rotation = turned ? (-st.facing * Math.PI) / 2 : sw.angle
+      sprite.rotation = sw.angle
 
       // Only draw when the cat is on (or near) this monitor.
       const w = drawn.width * scale
@@ -375,7 +401,12 @@ export function CatView({ bounds, pet, initial }: Props): React.JSX.Element {
       const asking =
         !words && sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'
       fx.bubble.update(asking, headX, headY - 3 * scale, scale, t)
-      fx.bowl.update(st.bowl, bounds, scale)
+      // Toys, snacks and the bowl (the old drawn bowl only for a pet pack without pictures).
+      const mouth = sprite.visible
+        ? { x: headX + 3 * scale * flip, y: headY + 12 * scale, flip }
+        : null
+      if (fx.things) fx.things.update(st.items, st.bowl, bounds, scale, now, L.cursor, mouth)
+      else fx.bowl.update(st.bowl, bounds, scale)
       fx.bed.update(st.bed, bounds, scale)
       fx.laser.update(st.laser, cursorHere)
 

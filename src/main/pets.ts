@@ -15,7 +15,12 @@ export function loadPet(id: string): PetBundle {
   const dir = join(petsDir(), id)
   const config = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')) as PetConfig
 
-  const files = new Set([config.sheet, ...Object.values(config.animations).map((a) => a?.sheet)])
+  const files = new Set([
+    config.sheet,
+    ...Object.values(config.animations).map((a) => a?.sheet),
+    ...Object.values(config.skins ?? {}),
+    config.items
+  ])
   const sheets: Record<string, Uint8Array> = {}
   for (const file of files) if (file) sheets[file] = readFileSync(inside(dir, file))
 

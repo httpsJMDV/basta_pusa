@@ -1,6 +1,7 @@
 import { safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { isSkinChoice } from '../shared/skins'
 import type { PetProfile, Prefs, SoulCard } from '../shared/types'
 import { EMPTY_MEMORY, type SoulMemory } from './soul/soul'
 import { upgradeProfile } from './soul/profile'
@@ -47,7 +48,8 @@ export class Settings {
       keys: saved?.keys ?? {},
       prefs: {
         sounds: saved?.prefs?.sounds !== false,
-        mischief: saved?.prefs?.mischief !== false
+        mischief: saved?.prefs?.mischief !== false,
+        skin: isSkinChoice(saved?.prefs?.skin) ? saved.prefs.skin : 'classic'
       }
     }
   }

@@ -32,6 +32,8 @@ export interface FindOptions {
 const MAX_GAP = 6
 /** Of the pixels along a line that can be seen, this many must be edge. */
 const MIN_FILL = 0.88
+/** And the edge really seen must add up to this share of the shortest line. */
+const MIN_SEEN = 0.6
 
 /**
  * Finds long horizontal edges: rows where the colour above and below differ, all along. An
@@ -58,41 +60,56 @@ export function findLines(img: Bitmap, o: FindOptions): Line[] {
     const above = (y - 1) * width * 4
     const below = (y + 1) * width * 4
     let start = -1 // where the current run began
-    let lastEdge = -1
+    let lastEdge = -1 // the last real (seen) edge pixel in it
     let seen = 0 // known pixels in the run
     let edges = 0 // of those, edge pixels
+    let hiddenFrom = -1 // where the hidden stretch the run is crossing began
     const close = (): void => {
-      if (start >= 0 && lastEdge - start + 1 >= o.minLength && seen > 0 && edges / seen >= MIN_FILL)
+      // Most of a line's length must really be seen: a scrap of edge beside a hidden area (the
+      // cat itself) must not pass for a line running under it.
+      const long = lastEdge - start + 1 >= o.minLength && edges >= o.minLength * MIN_SEEN
+      if (start >= 0 && long && seen > 0 && edges / seen >= MIN_FILL)
         raw.push({ x0: start, x1: lastEdge + 1, y })
       start = -1
       seen = 0
       edges = 0
+      hiddenFrom = -1
     }
     for (let x = 0; x < width; x++) {
-      let edge: boolean
       if (unknown[x]) {
-        edge = start >= 0 // hidden: bridges a run but counts for nothing
-      } else {
-        const a = above + x * 4
-        const b = below + x * 4
-        const d =
-          Math.abs(data[a] - data[b]) +
-          Math.abs(data[a + 1] - data[b + 1]) +
-          Math.abs(data[a + 2] - data[b + 2])
-        edge = d >= threshold
-        if (start >= 0 || edge) seen++
-        if (edge) edges++
+        // Hidden: a run may cross it, but only if the edge carries on just past the far side.
+        if (start >= 0 && hiddenFrom < 0) hiddenFrom = x
+        continue
       }
+      const a = above + x * 4
+      const b = below + x * 4
+      const d =
+        Math.abs(data[a] - data[b]) +
+        Math.abs(data[a + 1] - data[b + 1]) +
+        Math.abs(data[a + 2] - data[b + 2])
+      const edge = d >= threshold
+      if (start >= 0 || edge) seen++
+      if (edge) edges++
       if (edge) {
         if (start < 0) start = x
         lastEdge = x
-      } else if (start >= 0 && x - lastEdge > MAX_GAP) {
-        close()
+        hiddenFrom = -1
+      } else if (start >= 0) {
+        // Just past a hidden stretch, the gap counts from its far side.
+        const gap = hiddenFrom >= 0 ? x - (unknownEnd(unknown, hiddenFrom) - 1) : x - lastEdge
+        if (gap > MAX_GAP) close()
       }
     }
     close()
   }
   return merge(raw)
+}
+
+/** The first pixel after the hidden stretch that starts at `from`. */
+function unknownEnd(unknown: Uint8Array, from: number): number {
+  let x = from
+  while (x < unknown.length && unknown[x]) x++
+  return x
 }
 
 /** Lines on rows next to each other that overlap are one edge: keep one, at the middle row. */
@@ -135,4 +152,33 @@ function alike(a: Line, b: Line): boolean {
   if (Math.abs(a.y - b.y) > 2) return false
   const overlap = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)
   return overlap >= 0.8 * Math.min(a.x1 - a.x0, b.x1 - b.x0)
+}
+
+export interface Wall {
+  x: number
+  y0: number
+  y1: number
+}
+
+/**
+ * Long straight vertical edges (panel dividers, the sides of things), for the cat to climb: the
+ * same search as for lines, on the picture turned on its side.
+ */
+export function findWalls(img: Bitmap, o: FindOptions): Wall[] {
+  const { data, width, height } = img
+  const turned = new Uint8Array(data.length)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const from = (y * width + x) * 4
+      const to = (x * height + y) * 4
+      turned[to] = data[from]
+      turned[to + 1] = data[from + 1]
+      turned[to + 2] = data[from + 2]
+      turned[to + 3] = data[from + 3]
+    }
+  const ignore = (o.ignore ?? []).map((r) => ({ x: r.y, y: r.x, width: r.height, height: r.width }))
+  return findLines(
+    { data: turned, width: height, height: width },
+    { ...o, ignore, rows: undefined }
+  ).map((l) => ({ x: l.y, y0: l.x0, y1: l.x1 }))
 }

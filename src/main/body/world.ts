@@ -59,6 +59,14 @@ interface SeenLine {
   tab?: number
 }
 
+/** A vertical edge seen inside a window (a panel divider), for climbing. Screen coordinates. */
+export interface Wall {
+  win: number
+  x: number
+  y0: number
+  y1: number
+}
+
 /** Room a window's top edge needs above it (below the top of the screen) to sit on. */
 const HEADROOM = 90
 /** The resize border and rounded corners at each end of a window's top edge. */
@@ -72,6 +80,7 @@ export class World {
   private primaryId = 0
   private wins: Win[] = []
   private lines: SeenLine[] = []
+  private seenWalls: { win: number; dx: number; dy0: number; dy1: number }[] = []
 
   setScreens(screens: Screen[], primaryId: number): void {
     if (screens.length === 0) throw new Error('No screens')
@@ -133,6 +142,7 @@ export class World {
     this.wins = [...wins].sort((a, b) => a.z - b.z)
     const alive = new Set(this.wins.map((w) => w.id))
     this.lines = this.lines.filter((l) => alive.has(l.win))
+    this.seenWalls = this.seenWalls.filter((w) => alive.has(w.win))
     return moved
   }
 
@@ -225,6 +235,37 @@ export class World {
       })
     }
     return out.filter((l) => l.x1 - l.x0 >= minLength)
+  }
+
+  /** Walls just seen (they replace the ones before), kept relative to their windows. */
+  setWalls(found: Wall[]): void {
+    this.seenWalls = []
+    for (const w of found) {
+      const win = this.win(w.win)
+      if (win && !win.busy)
+        this.seenWalls.push({
+          win: w.win,
+          dx: w.x - win.rect.x,
+          dy0: w.y0 - win.rect.y,
+          dy1: w.y1 - win.rect.y
+        })
+    }
+  }
+
+  /** Walls to climb, where their windows are now. */
+  walls(): Wall[] {
+    const out: Wall[] = []
+    for (const w of this.seenWalls) {
+      const win = this.win(w.win)
+      if (win)
+        out.push({
+          win: w.win,
+          x: win.rect.x + w.dx,
+          y0: win.rect.y + w.dy0,
+          y1: win.rect.y + w.dy1
+        })
+    }
+    return out
   }
 
   /** The parts of ledges that can be seen: not covered (just above or below) by a window in front. */

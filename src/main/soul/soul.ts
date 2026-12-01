@@ -403,6 +403,30 @@ export class Soul {
         return `I knocked ${n}'s window down (minimized it)`
       case 'paused_video':
         return `I paused the video ${n} was watching`
+      case 'ate_snack':
+        return `I ate a fish ${n} gave me`
+      case 'played':
+        return 'I batted a toy around'
+      case 'carried':
+        return 'I picked something up in my mouth'
+      case 'gift':
+        return `I brought ${n} a present`
+      case 'knocked_item':
+        return 'I pushed something off a ledge'
+      case 'spilled':
+        return 'a mug of coffee fell and spilled'
+      case 'jumped':
+        return 'I jumped up somewhere high'
+      case 'pulled_up':
+        return 'I caught an edge and pulled myself up'
+      case 'climbed':
+        return 'I climbed up a wall'
+      case 'hid':
+        return 'I hid inside a window'
+      case 'danced':
+        return 'I danced'
+      case 'rode':
+        return `I rode a window while ${n} moved it`
     }
   }
 }

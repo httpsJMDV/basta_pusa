@@ -8,7 +8,8 @@ import type {
   SetupApi,
   TalkApi,
   TalkOpen,
-  TalkState
+  TalkState,
+  MenuApi
 } from '../shared/types'
 
 function listen<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -63,3 +64,12 @@ contextBridge.exposeInMainWorld('pusa', api)
 contextBridge.exposeInMainWorld('pusaSetup', setup)
 contextBridge.exposeInMainWorld('pusaDiary', diary)
 contextBridge.exposeInMainWorld('pusaTalk', talk)
+
+const menu: MenuApi = {
+  data: () => ipcRenderer.invoke('menu:data'),
+  onOpen: (cb) => listen<void>('menu:open', cb),
+  act: (a) => ipcRenderer.send('menu:act', a),
+  size: (height) => ipcRenderer.send('menu:size', height),
+  close: () => ipcRenderer.send('menu:close')
+}
+contextBridge.exposeInMainWorld('pusaMenu', menu)

@@ -1,4 +1,4 @@
-import type { DiaryApi, PusaApi, SetupApi, TalkApi } from '../shared/types'
+import type { DiaryApi, MenuApi, PusaApi, SetupApi, TalkApi } from '../shared/types'
 
 declare global {
   interface Window {
@@ -6,5 +6,6 @@ declare global {
     pusaSetup: SetupApi
     pusaDiary: DiaryApi
     pusaTalk: TalkApi
+    pusaMenu: MenuApi
   }
 }

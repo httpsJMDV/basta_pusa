@@ -224,24 +224,48 @@ export class BowlView {
 
 /** The red laser dot, drawn just off the cursor tip during laser play. */
 export class LaserDot {
-  private g: Graphics
+  private readonly trail = new Graphics()
+  private readonly dot = new Graphics()
+  private points: { x: number; y: number; t: number }[] = []
 
   constructor(layer: Container) {
-    this.g = new Graphics()
-    this.g.circle(0, 0, 10).fill({ color: 0xff2a2a, alpha: 0.25 })
-    this.g.circle(0, 0, 5).fill({ color: 0xff3b3b })
-    this.g.circle(-1.5, -1.5, 1.8).fill({ color: 0xffd0d0 })
-    this.g.visible = false
-    layer.addChild(this.g)
+    // The dot: a wide soft glow, a tighter one, a hot core and a white-hot centre.
+    this.dot.circle(0, 0, 16).fill({ color: 0xff1f3d, alpha: 0.1 })
+    this.dot.circle(0, 0, 10).fill({ color: 0xff1f3d, alpha: 0.22 })
+    this.dot.circle(0, 0, 5.5).fill({ color: 0xff2443 })
+    this.dot.circle(0, 0, 3).fill({ color: 0xff8a9a })
+    this.dot.circle(0, 0, 1.4).fill({ color: 0xffffff })
+    this.dot.visible = false
+    this.trail.visible = false
+    layer.addChild(this.trail, this.dot)
   }
 
   update(on: boolean, p: Point): void {
-    this.g.visible = on
-    if (on) this.g.position.set(p.x + 6, p.y + 10)
+    this.dot.visible = on
+    this.trail.visible = on
+    if (!on) {
+      this.points = []
+      return
+    }
+    const now = performance.now()
+    const at = { x: p.x + 6, y: p.y + 10, t: now }
+    this.dot.position.set(at.x, at.y)
+    // A slow pulse, like a real laser pointer's shimmer.
+    this.dot.scale.set(1 + Math.sin(now / 90) * 0.06)
+    // The trail: where it was in the last fifth of a second, fading out.
+    const last = this.points[this.points.length - 1]
+    if (!last || Math.hypot(last.x - at.x, last.y - at.y) > 1) this.points.push(at)
+    this.points = this.points.filter((q) => now - q.t < 200)
+    this.trail.clear()
+    this.points.forEach((q) => {
+      const k = 1 - (now - q.t) / 200
+      this.trail.circle(q.x, q.y, 1.5 + 3.5 * k).fill({ color: 0xff1f3d, alpha: 0.35 * k })
+    })
   }
 
   destroy(): void {
-    this.g.destroy()
+    this.trail.destroy()
+    this.dot.destroy()
   }
 }
 

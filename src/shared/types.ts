@@ -1,3 +1,7 @@
+import type { AchievementData } from './achievements'
+import type { Food, ItemKind } from './items'
+import type { SkinChoice } from './skins'
+
 // Types shared by the main process (the cat's body) and the overlay windows (what you see).
 
 export type AnimName =
@@ -19,7 +23,9 @@ export type AnimName =
   | 'stretch' // waking up
   | 'roll' // belly up, the trick
   | 'dance'
-  | 'climb' // up the side of the screen; without art of its own, the walk turned on its side
+  | 'hang' // front paws on a ledge's edge, body hanging below (the paws are its point)
+  | 'climb' // scrambling up over an edge
+  | 'kick' // on its side hugging a toy, back feet kicking it (a bunny-kick)
 
 export interface Point {
   x: number
@@ -78,8 +84,17 @@ export interface PetConfig {
   personality: string
   sheet: string
   animations: Partial<Record<AnimName, AnimDef>>
+  /** The same sheet in other outfits, by skin name ("christmas": "sprites-christmas.png"). */
+  skins?: Record<string, string>
+  /** Pictures of things and food (see src/shared/items.ts for the layout). */
+  items?: string
   /** Real recordings, by kind. Each is a list of files in the pet folder; one is picked at random. */
   sounds?: Partial<Record<SoundSlot, string[]>>
+  /**
+   * How its voice is played: pitch above 1 is higher and quicker (a kitten-like voice), purrPitch
+   * the same for purrs, volume overall. All default to 1.
+   */
+  voice?: { pitch?: number; purrPitch?: number; volume?: number }
 }
 
 /**
@@ -124,6 +139,18 @@ export interface Bowl {
   x: number
   y: number
   full: boolean
+  /** What is in it (or was, once eaten). */
+  food: Food
+}
+
+/** A thing lying about (or falling, or in the cat's mouth), for the overlays to draw. */
+export interface ItemView {
+  id: number
+  kind: ItemKind
+  /** Where it is: resting ('still') or falling ('fall'). Ignored while carried. */
+  motion: Motion
+  /** In the cat's mouth. */
+  carried: boolean
 }
 
 export interface CatState {
@@ -148,6 +175,8 @@ export interface CatState {
    * overlap it, so it looks inside its window. Empty on the floor or in the air.
    */
   cover: Rect[]
+  /** Toys and snacks lying about, falling, or carried. */
+  items: ItemView[]
   /** Goes up by one on every change. */
   seq: number
 }
@@ -299,6 +328,8 @@ export interface Prefs {
   sounds: boolean
   /** Lets it knock windows down (minimize) and pause videos, putting them back later. */
   mischief: boolean
+  /** Its look: a skin (an outfit), or 'seasonal' to change with the date. */
+  skin: SkinChoice
 }
 
 // ---------- Talking to the cat (voice or typing) ----------
@@ -356,4 +387,55 @@ export interface PusaApi {
   showMenu(): void
   prefs(): Promise<Prefs>
   onPrefs(cb: (p: Prefs) => void): () => void
+}
+
+// ---------- The cat's menu (its own window, in the app's style) ----------
+
+/** Everything the menu shows, read each time it opens. */
+export interface MenuData {
+  name: string
+  mood: Mood
+  stats: Stats
+  /** "Mind: awake · 994 thoughts left" and so on. */
+  mind: string
+  hotkey: string
+  laser: boolean
+  hidden: boolean
+  sounds: boolean
+  mischief: boolean
+  skin: SkinChoice
+  hasProfile: boolean
+  /** Developer items are shown. */
+  dev: boolean
+  achievements: AchievementData
+}
+
+export type MenuCommand =
+  'come' | 'treat' | 'laser' | 'sit' | 'walk' | 'sleep' | 'roll' | 'dance' | 'away' | 'feed'
+
+export type MenuAction =
+  | { do: 'talk' }
+  | { do: 'command'; command: MenuCommand }
+  | { do: 'feed'; food: Food }
+  | { do: 'give'; kind: Exclude<ItemKind, 'spilled'> }
+  | { do: 'skin'; skin: SkinChoice }
+  | { do: 'hidden'; on: boolean }
+  | { do: 'sounds'; on: boolean }
+  | { do: 'mischief'; on: boolean }
+  | { do: 'diary' }
+  | { do: 'setup' }
+  | { do: 'think' }
+  | { do: 'writeDiary' }
+  | { do: 'empty' }
+  | { do: 'devtools' }
+  | { do: 'quit' }
+
+export interface MenuApi {
+  data(): Promise<MenuData>
+  /** The menu was opened again: read fresh data and go back to the main page. */
+  onOpen(cb: () => void): () => void
+  act(a: MenuAction): void
+  /** The content's height, so the window fits it. */
+  size(height: number): void
+  close(): void
 }
