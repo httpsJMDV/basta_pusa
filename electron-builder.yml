@@ -13,6 +13,8 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+  # koffi talks to Windows (windows, the media key); its native parts must sit outside the archive.
+  - node_modules/koffi/**
 # Pets live outside the app archive so new skins can be dropped in.
 extraResources:
   - from: pets

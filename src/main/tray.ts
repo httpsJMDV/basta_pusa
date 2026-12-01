@@ -23,6 +23,8 @@ export interface TrayActions {
   setSounds: (on: boolean) => void
   mischief: () => boolean
   setMischief: (on: boolean) => void
+  startWithWindows: () => boolean
+  setStartWithWindows: (on: boolean) => void
   skin: () => SkinChoice
   setSkin: (skin: SkinChoice) => void
   achievements: () => AchievementData

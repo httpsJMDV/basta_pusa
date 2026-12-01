@@ -179,6 +179,20 @@ voice): pitch 1.26, purrs 1.12.
   no line search and no pranks.
 - Dev switch `PUSA_DEBUG_LINES=1` logs the lines found on each look.
 
+## Installing (Windows)
+
+`npm run build:win` makes `dist/Pusa-Setup-<version>.exe`: a one-click installer for the
+current Windows user (no admin). The installed app keeps its data in `%APPDATA%Pusa`, the
+same place as the development version, so the same cat moves in. Close the development
+version first: only one Pusa runs per data folder. The installer is not signed, so Windows
+SmartScreen may warn the first time (More info → Run anyway). The installed app reads its
+Groq keys from setup (saved encrypted), not from `.env`.
+
+- **Start with Windows** (menu switch, on by default): the installed app registers itself to open
+  at sign-in. The development version never does.
+- `pets/` ships next to the app (`resources/pets`), so skins and sounds can be swapped without a
+  rebuild; koffi's native part is unpacked from the archive so window reading works.
+
 ## Folders
 
 ```text

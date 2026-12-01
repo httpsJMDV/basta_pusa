@@ -601,6 +601,11 @@ function start(): void {
     setSounds,
     mischief: () => settings.prefs.mischief,
     setMischief: (on) => settings.setPrefs({ mischief: on }),
+    startWithWindows: () => settings.prefs.startWithWindows,
+    setStartWithWindows: (on) => {
+      settings.setPrefs({ startWithWindows: on })
+      applyStartup()
+    },
     skin: () => settings.prefs.skin,
     achievements: () => achievements.get(),
     setSkin: (skin) => {
@@ -624,6 +629,14 @@ function start(): void {
     openDevTools: is.dev ? () => overlays.openDevTools() : undefined,
     quit: () => app.quit()
   }
+  // Start with Windows: only for the installed app (in development it would register
+  // electron.exe itself). Applied at every start, so it follows the menu switch.
+  const applyStartup = (): void => {
+    if (!app.isPackaged) return
+    app.setLoginItemSettings({ openAtLogin: settings.prefs.startWithWindows })
+  }
+  applyStartup()
+
   // The cat's menu: its own window in the app's style, opened at the cursor.
   const menu = new MenuWindow(preload, (win) => loadPage(win, 'menu'))
   const openMenu = (): void => menu.open(screen.getCursorScreenPoint())
@@ -643,6 +656,7 @@ function start(): void {
       sounds: actions.sounds(),
       mischief: actions.mischief(),
       skin: actions.skin(),
+      startWithWindows: actions.startWithWindows(),
       hasProfile: actions.hasProfile(),
       dev: is.dev,
       achievements: actions.achievements()
@@ -669,7 +683,7 @@ function start(): void {
   ipcMain.on('menu:act', (e, a: MenuAction) => {
     if (!fromMenu(e) || !a || typeof a !== 'object') return
     // Settings stay open to show the change; everything else closes the menu.
-    if (!['sounds', 'mischief', 'hidden', 'skin'].includes(a.do)) menu.hide()
+    if (!['sounds', 'mischief', 'hidden', 'skin', 'startup'].includes(a.do)) menu.hide()
     switch (a.do) {
       case 'talk':
         return actions.talk()
@@ -691,6 +705,8 @@ function start(): void {
         return actions.setSounds(a.on === true)
       case 'mischief':
         return actions.setMischief(a.on === true)
+      case 'startup':
+        return actions.setStartWithWindows(a.on === true)
       case 'diary':
         return actions.openDiary()
       case 'setup':
