@@ -29,7 +29,19 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Installer, published to the release
-        run: npx electron-builder --win --publish always
+      # Built here, then put on the release in one go. (Letting electron-builder publish uploads the
+      # files in parallel, and that once made two releases with the same tag, which broke the
+      # download links.)
+      - name: Installer
+        run: npx electron-builder --win --publish never
+
+      - name: Release with the installer and the update file
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          files=(dist/Pusa-Setup-"$v".exe dist/Pusa-Setup-"$v".exe.blockmap dist/latest.yml)
+          ls -l "${files[@]}"
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "Pusa $v" \
+            --notes "Download **Pusa-Setup-$v.exe** below and run it. Installed cats update themselves."
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
