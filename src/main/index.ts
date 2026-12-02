@@ -14,8 +14,10 @@ import {
   type IpcMainInvokeEvent
 } from 'electron'
 import { writeFileSync } from 'node:fs'
+import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { electronApp, is } from '@electron-toolkit/utils'
+import { autoUpdater } from 'electron-updater'
 import trayIcon from '../../resources/tray.png?asset'
 import appIcon from '../../resources/icon.png?asset'
 import type {
@@ -30,21 +32,27 @@ import type {
   SoulCard
 } from '../shared/types'
 import { profileProblems } from '../shared/petOptions'
+import { ACHIEVEMENTS, progress } from '../shared/achievements'
+import { MISCHIEF_LEVELS, REMINDER_MINUTES, type MischiefLevel } from '../shared/types'
 import { FOODS, GIVABLE } from '../shared/items'
+import { SIZES } from '../shared/pet'
 import { temperOf } from '../shared/personality'
 import { SKINS, isSkinChoice } from '../shared/skins'
 import { AchievementTracker, loadAchievements, saveAchievements } from './achievements'
 import { AppWindow } from './appWindow'
+import { DragTracker, type DragTarget } from './drag'
 import { Cat, type CursorInfo } from './body/cat'
 import { World, type Ledge, type Screen, type Wall, type Win } from './body/world'
 import { CursorWatcher } from './cursor'
 import { readEnvFile } from './env'
 import { Overlays } from './overlays'
 import { activeProgram, friendlyAppName } from './pc/activeApp'
-import { SteadyLines, findLines, findWalls } from './pc/screenLines'
+import { SteadyLines, findLines, findMovingBox, findWalls } from './pc/screenLines'
 import {
   EVERYDAY_APPS,
   listWindows,
+  mainButtonDown,
+  isMinimized,
   minimizeWindow,
   pressPlayPause,
   restoreWindow
@@ -52,6 +60,8 @@ import {
 import { loadPet } from './pets'
 import { loadStats, saveStats } from './save'
 import { Settings, loadJournal, loadMemory, saveJournal, saveMemory } from './settings'
+import { cleanBirthday, cleanVolume } from '../shared/prefs'
+import { startLog } from './log'
 import { AllPoolsBusy, DEFAULT_MODELS, Groq, GroqError, type Models } from './soul/groq'
 import { Journal } from './soul/journal'
 import { extractJson } from './soul/plan'
@@ -94,6 +104,33 @@ type Page = 'index' | 'setup' | 'diary' | 'talk' | 'menu'
 const LINE_MIN = 150
 
 /** Loads a page of the renderer: the dev server while developing, the built file otherwise. */
+/** From 10 p.m. to 7 a.m. */
+function isNight(): boolean {
+  const h = new Date().getHours()
+  return h >= 22 || h < 7
+}
+
+/** Mischief levels: how much more (or less) often than normal it gets up to something. */
+const MISCHIEF_RATE: Record<MischiefLevel, number> = { rare: 0.35, normal: 1, chaos: 2.5 }
+
+const pad2 = (n: number): string => String(n).padStart(2, '0')
+/** "2026-12-02" for a day (local time). */
+const dayKey = (d: Date): string =>
+  `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+/** "12-02": the day of the year, for birthdays. */
+const monthDay = (d: Date): string => `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+
+/** All the processor's time so far, and how much of it was idle. */
+function cpuTimes(): { idle: number; total: number } {
+  let idle = 0
+  let total = 0
+  for (const c of cpus()) {
+    idle += c.times.idle
+    total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq
+  }
+  return { idle, total }
+}
+
 function loadPage(win: BrowserWindow, page: Page, hash = ''): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (is.dev && devUrl)
@@ -123,9 +160,13 @@ function start(): void {
   electronApp.setAppUserModelId('com.basta.pusa')
 
   const userData = app.getPath('userData')
+  // Everything it prints (and any crash) also goes to AppData\...\logs\pusa.log.
+  const logDir = join(userData, 'logs')
+  startLog(logDir, app.getVersion())
   const preload = join(__dirname, '../preload/index.js')
   const pet = loadPet('cat')
   const settings = new Settings(join(userData, 'settings.json'))
+  pet.config.scale = SIZES[settings.prefs.size] // JM's chosen size (small, medium, large)
   const memoryPath = join(userData, 'soul.json')
   const journalPath = join(userData, 'journal.json')
   // The .env file is only read while developing; the installed app asks in the setup window.
@@ -153,10 +194,23 @@ function start(): void {
 
   // The cursor is JM: the overlays draw from it and the cat reacts to it every tick.
   let cursorInfo: CursorInfo | null = null
+  const drag = new DragTracker()
+  /** What the overlays say is under the cursor: the cat, a toy (id), or nothing. */
+  let hover: DragTarget = null
   const cursor = new CursorWatcher(() => screen.getCursorScreenPoint(), {
     move: (p) => overlays.broadcast('cursor', p),
     tick: (info) => {
       cursorInfo = info
+      // Picking up (the cat or a toy): the real mouse button, and what is under the cursor.
+      const action = drag.step(Date.now(), info.p, mainButtonDown(), hover)
+      if (action?.do === 'grab') {
+        if (action.target === 'cat') cat.grab()
+        else if (!cat.grabThing(action.target)) drag.cancel()
+      } else if (action?.do === 'release') {
+        if (action.target === 'cat') cat.release(action.velocity)
+        else cat.releaseThing(action.velocity)
+      } else if (action?.do === 'pat') cat.click()
+      if (cat.takeSnatch()) drag.cancel() // the cat took the toy out of JM's hand
       cat.react(info)
     }
   })
@@ -209,6 +263,7 @@ function start(): void {
     chatty: () => CHATTY[profile().annoyance],
     age: () => profile().age,
     temper: () => temperOf(profile()),
+    quiet: () => settings.prefs.quietNights && isNight(),
     mischief: {
       allowed: () => settings.prefs.mischief,
       idleSeconds: () => powerMonitor.getSystemIdleTime(),
@@ -216,7 +271,10 @@ function start(): void {
       typing: () => powerMonitor.getSystemIdleTime() < 5 && (cursorInfo?.stillMs ?? 0) > 5000,
       minimize: minimizeWindow,
       restore: restoreWindow,
-      playPause: pressPlayPause
+      isDown: isMinimized,
+      playPause: pressPlayPause,
+      rate: () => MISCHIEF_RATE[settings.prefs.mischiefLevel],
+      videoSeenAt: () => videoSeenAt
     },
     onEvent: (e, detail) => {
       soul.note(e)
@@ -358,7 +416,13 @@ function start(): void {
     { title: 'Diary', width: 1040, height: 700, minWidth: 820, minHeight: 560, resizable: true },
     preload,
     appIcon,
-    (win) => loadPage(win, 'diary')
+    // Developer only: PUSA_DIARY_PAGE=milestones opens the diary on that page.
+    (win) =>
+      loadPage(
+        win,
+        'diary',
+        is.dev && process.env.PUSA_DIARY_PAGE ? `#${process.env.PUSA_DIARY_PAGE}` : ''
+      )
   )
 
   /** Keep the answers and the card; the first diary line is its memory of meeting JM. */
@@ -467,13 +531,37 @@ function start(): void {
     if (fromSetup(e)) void shell.openExternal('https://console.groq.com/keys')
   })
 
+  /** Achievements earned, oldest first, and the one it is closest to next. */
+  const milestones = (): Pick<DiaryInfo, 'milestones' | 'nextUp'> => {
+    const data = achievements.get()
+    const earned = ACHIEVEMENTS.filter((a) => data.earned[a.id])
+      .map((a) => ({
+        id: a.id,
+        title: a.title,
+        how: a.how,
+        skinLabel: a.skinLabel,
+        at: data.earned[a.id]
+      }))
+      .sort((a, b) => a.at - b.at)
+    const next = ACHIEVEMENTS.filter((a) => !data.earned[a.id])
+      .map((a) => ({ a, have: progress(data, a) }))
+      .sort((x, y) => y.have / y.a.goal - x.have / x.a.goal)[0]
+    return {
+      milestones: earned,
+      nextUp: next
+        ? { title: next.a.title, how: next.a.how, have: next.have, goal: next.a.goal }
+        : null
+    }
+  }
+
   ipcMain.handle('diary:load', (e): DiaryInfo | null => {
     if (!fromDiary(e)) return null
     return {
       name: profile().name,
       entries: journal.entries(),
       adoptedAt: journal.snapshot.adoptedAt,
-      nextAt: journal.nextAt()
+      nextAt: journal.nextAt(),
+      ...milestones()
     }
   })
 
@@ -600,8 +688,28 @@ function start(): void {
     sounds: () => settings.prefs.sounds,
     setSounds,
     mischief: () => settings.prefs.mischief,
-    setMischief: (on) => settings.setPrefs({ mischief: on }),
+    setMischief: (on) => {
+      settings.setPrefs({ mischief: on })
+      if (!on) cat.bringBackAll() // no mischief: nothing stays knocked over either
+    },
     startWithWindows: () => settings.prefs.startWithWindows,
+    reminders: () => settings.prefs.reminders,
+    setReminders: (on) => {
+      settings.setPrefs({ reminders: on })
+      if (!on) cat.stopReminding()
+    },
+    quietNights: () => settings.prefs.quietNights,
+    setQuietNights: (on) => {
+      settings.setPrefs({ quietNights: on })
+      overlays.broadcast('prefs', settings.prefs)
+    },
+    size: () => settings.prefs.size,
+    setSize: (size) => {
+      settings.setPrefs({ size })
+      pet.config.scale = SIZES[size] // the body measures itself by this
+      cat.screensChanged()
+      overlays.broadcast('prefs', settings.prefs)
+    },
     setStartWithWindows: (on) => {
       settings.setPrefs({ startWithWindows: on })
       applyStartup()
@@ -629,6 +737,26 @@ function start(): void {
     openDevTools: is.dev ? () => overlays.openDevTools() : undefined,
     quit: () => app.quit()
   }
+  // Updates: the installed app checks the GitHub Releases now and then, downloads a new version
+  // quietly, and installs it when the cat is next quit (or the PC restarts).
+  if (app.isPackaged) {
+    autoUpdater.autoDownload = true
+    autoUpdater.autoInstallOnAppQuit = true
+    autoUpdater.on('update-downloaded', (info) => {
+      if (Notification.isSupported())
+        new Notification({
+          title: `Pusa ${info.version} is ready`,
+          body: `${profile().name} gets the update next time Pusa starts.`,
+          icon: appIcon,
+          silent: true
+        }).show()
+    })
+    autoUpdater.on('error', (err) => console.warn('[update]', err.message))
+    const checkForUpdates = (): void => void autoUpdater.checkForUpdates().catch(() => {})
+    setTimeout(checkForUpdates, 60_000)
+    setInterval(checkForUpdates, 6 * 60 * 60_000)
+  }
+
   // Start with Windows: only for the installed app (in development it would register
   // electron.exe itself). Applied at every start, so it follows the menu switch.
   const applyStartup = (): void => {
@@ -638,10 +766,52 @@ function start(): void {
   applyStartup()
 
   // The cat's menu: its own window in the app's style, opened at the cursor.
-  const menu = new MenuWindow(preload, (win) => loadPage(win, 'menu'))
+  // Developer only: PUSA_MENU_PAGE=settings (or skins) opens the menu on that page.
+  const menu = new MenuWindow(preload, (win) =>
+    loadPage(
+      win,
+      'menu',
+      is.dev && process.env.PUSA_MENU_PAGE ? `#${process.env.PUSA_MENU_PAGE}` : ''
+    )
+  )
   const openMenu = (): void => menu.open(screen.getCursorScreenPoint())
   const fromMenu = (e: IpcMainEvent | IpcMainInvokeEvent): boolean =>
     e.sender.id === menu.webContentsId
+
+  // The volume slider: a little mew after it stops moving, to hear how loud it is now.
+  let mewSoon: ReturnType<typeof setTimeout> | null = null
+  const setVolume = (v: number): void => {
+    settings.setPrefs({ volume: cleanVolume(v) })
+    overlays.broadcast('prefs', settings.prefs)
+    if (mewSoon) clearTimeout(mewSoon)
+    mewSoon = setTimeout(() => {
+      if (settings.prefs.sounds) cat.say('mew')
+    }, 400)
+  }
+
+  // Presentations and screen shares. With the switch off, screen shares and recordings leave
+  // the cat (and its windows) out, and it steps out of sight while a slideshow fills the screen,
+  // coming back when the slideshow ends.
+  let presenting = false
+  let slidesHid = false
+  const followSlides = (): void => {
+    const hide = presenting && !settings.prefs.showInShares
+    if (hide && !slidesHid && started && !cat.current.hidden) {
+      slidesHid = true
+      actions.setHidden(true)
+    } else if (!hide && slidesHid) {
+      slidesHid = false
+      if (cat.current.hidden) actions.setHidden(false)
+    }
+  }
+  const applyShares = (): void => {
+    const hide = !settings.prefs.showInShares
+    overlays.setProtected(hide)
+    menu.setProtected(hide)
+    talkBar.setProtected(hide)
+    followSlides()
+  }
+  applyShares()
   ipcMain.handle('menu:data', (e): MenuData | null => {
     if (!fromMenu(e)) return null
     const { mood, stats, laser, hidden } = actions.status()
@@ -657,6 +827,16 @@ function start(): void {
       mischief: actions.mischief(),
       skin: actions.skin(),
       startWithWindows: actions.startWithWindows(),
+      reminders: actions.reminders(),
+      quietNights: actions.quietNights(),
+      size: actions.size(),
+      volume: settings.prefs.volume,
+      reminderMinutes: settings.prefs.reminderMinutes,
+      mischiefLevel: settings.prefs.mischiefLevel,
+      showInShares: settings.prefs.showInShares,
+      birthday: settings.prefs.birthday,
+      mess: cat.mess(),
+      version: app.getVersion(),
       hasProfile: actions.hasProfile(),
       dev: is.dev,
       achievements: actions.achievements()
@@ -669,6 +849,7 @@ function start(): void {
     if (fromMenu(e)) menu.hide()
   })
   const COMMANDS: MenuCommand[] = [
+    'water',
     'come',
     'treat',
     'laser',
@@ -683,7 +864,22 @@ function start(): void {
   ipcMain.on('menu:act', (e, a: MenuAction) => {
     if (!fromMenu(e) || !a || typeof a !== 'object') return
     // Settings stay open to show the change; everything else closes the menu.
-    if (!['sounds', 'mischief', 'hidden', 'skin', 'startup'].includes(a.do)) menu.hide()
+    const stayOpen = [
+      'sounds',
+      'mischief',
+      'hidden',
+      'skin',
+      'startup',
+      'reminders',
+      'quiet',
+      'size',
+      'volume',
+      'reminderMinutes',
+      'mischiefLevel',
+      'shares',
+      'birthday'
+    ]
+    if (!stayOpen.includes(a.do)) menu.hide()
     switch (a.do) {
       case 'talk':
         return actions.talk()
@@ -707,6 +903,37 @@ function start(): void {
         return actions.setMischief(a.on === true)
       case 'startup':
         return actions.setStartWithWindows(a.on === true)
+      case 'reminders':
+        return actions.setReminders(a.on === true)
+      case 'quiet':
+        return actions.setQuietNights(a.on === true)
+      case 'size':
+        if (a.size in SIZES) actions.setSize(a.size)
+        return
+      case 'volume':
+        if (typeof a.value === 'number') setVolume(a.value)
+        return
+      case 'reminderMinutes':
+        if (REMINDER_MINUTES.includes(a.minutes))
+          settings.setPrefs({ reminders: true, reminderMinutes: a.minutes })
+        return
+      case 'mischiefLevel':
+        if (a.level === 'off') return actions.setMischief(false)
+        if (MISCHIEF_LEVELS.includes(a.level))
+          settings.setPrefs({ mischief: true, mischiefLevel: a.level })
+        return
+      case 'shares':
+        settings.setPrefs({ showInShares: a.on === true })
+        return applyShares()
+      case 'birthday':
+        settings.setPrefs({ birthday: cleanBirthday(a.date) })
+        return
+      case 'bringBack':
+        cat.bringBackAll()
+        return
+      case 'logs':
+        void shell.openPath(logDir)
+        return
       case 'diary':
         return actions.openDiary()
       case 'setup':
@@ -729,6 +956,12 @@ function start(): void {
   ipcMain.handle('overlay:bounds', (e) => overlays.boundsFor(e.sender))
   ipcMain.handle('pet:load', () => pet)
   ipcMain.handle('cat:get', () => cat.current)
+  ipcMain.on('overlay:hover', (_e, target: unknown) => {
+    hover =
+      target === 'cat' || (typeof target === 'number' && Number.isInteger(target))
+        ? (target as DragTarget)
+        : null
+  })
   ipcMain.on('overlay:interactive', (e, on: boolean) =>
     overlays.setInteractive(e.sender, on === true)
   )
@@ -742,6 +975,35 @@ function start(): void {
   ipcMain.on('menu:show', () => openMenu())
 
   // ---------- the PC around it ----------
+
+  // Break reminders: minutes JM has been at the PC without a real pause. Fifty in a row, and
+  // the cat comes over about it (after midnight: about bed). Stepping away resets it.
+  let activeMinutes = 0
+  const reminders = setInterval(() => {
+    if (!started) return
+    const idle = powerMonitor.getSystemIdleTime()
+    if (idle >= 60) cat.stopReminding() // JM took the hint (or is away)
+    if (idle >= 300) activeMinutes = 0
+    else if (idle < 120) activeMinutes++
+    const gaming = world.windows()[0]?.busy === true
+    if (settings.prefs.reminders && activeMinutes >= settings.prefs.reminderMinutes && !gaming) {
+      const hour = new Date().getHours()
+      cat.remind(hour >= 0 && hour < 5 ? 'sleep' : 'break')
+      activeMinutes = 0
+    }
+  }, 60_000)
+
+  // A PC working hard is a warm laptop. Sampled every 15 s; warm after two busy samples.
+  let cpuBefore = cpuTimes()
+  let busySamples = 0
+  const warmth = setInterval(() => {
+    const now = cpuTimes()
+    const total = now.total - cpuBefore.total
+    const used = total > 0 ? 1 - (now.idle - cpuBefore.idle) / total : 0
+    cpuBefore = now
+    busySamples = used > 0.55 ? busySamples + 1 : 0
+    cat.setPcWarm(busySamples >= 2)
+  }, 15_000)
 
   const minute = setInterval(() => {
     if (started && cat.currentMode === 'sleep') achievements.addSleep(1)
@@ -800,8 +1062,20 @@ function start(): void {
         Math.abs(rect.y - b.y) <= 2 &&
         Math.abs(rect.width - b.width) <= 4 &&
         Math.abs(rect.height - b.height) <= 4
-      const busy = full && !EVERYDAY_APPS.has(w.program)
-      return { id: w.id, z, rect, tab: w.tab, browser: w.browser, youtube: w.youtube, full, busy }
+      // A slideshow filling the screen is like a game: no pranks on it, and JM is presenting.
+      const presenting = full && w.slides
+      const busy = full && (!EVERYDAY_APPS.has(w.program) || w.slides)
+      return {
+        id: w.id,
+        z,
+        rect,
+        tab: w.tab,
+        browser: w.browser,
+        youtube: w.youtube,
+        full,
+        busy,
+        presenting
+      }
     })
   const watchWindows = setInterval(() => {
     if (!started) return
@@ -811,6 +1085,8 @@ function start(): void {
     } catch {
       return
     }
+    presenting = wins[0]?.presenting === true
+    followSlides()
     const key = JSON.stringify(wins)
     if (key === windowsKey) return
     windowsKey = key
@@ -821,6 +1097,9 @@ function start(): void {
   // a look at the screen the cat is on. The picture is only searched for long straight edges in
   // memory, then dropped. A line counts once it is there on two looks in a row.
   const steady = new SteadyLines()
+  let lastBitmap: { data: Uint8Array; width: number; height: number } | null = null
+  let lastMoving: Rect | null = null
+  let videoSeenAt = 0
   const steadyWalls = new SteadyLines() // walls, kept as lines on their side
   let scanning = false
   let scanDisplay = -1
@@ -875,7 +1154,7 @@ function start(): void {
         if (!w || world.windowAt({ x: mid, y: y + 4 })?.id !== w.id) continue
         const a = Math.max(x0, w.rect.x)
         const b = Math.min(x1, w.rect.x + w.rect.width)
-        const room = y - 90 >= d.workArea.y && y <= d.workArea.y + d.workArea.height - 24
+        const room = y - 76 >= d.workArea.y && y <= d.workArea.y + d.workArea.height - 24
         if (b - a < LINE_MIN || !room) continue
         ledges.push({
           win: w.id,
@@ -887,6 +1166,37 @@ function start(): void {
         })
       }
       world.setLines(ledges, d.bounds)
+      // A playing video: the big patch that changed since the last look, two looks running.
+      if (lastBitmap && lastBitmap.width === width && lastBitmap.height === height) {
+        const moving = findMovingBox(lastBitmap, bitmap, {
+          minWidth: 240 * k,
+          minHeight: 135 * k,
+          ignore
+        })
+        const same =
+          moving &&
+          lastMoving &&
+          Math.abs(moving.x - lastMoving.x) < 48 &&
+          Math.abs(moving.y - lastMoving.y) < 48 &&
+          Math.abs(moving.width - lastMoving.width) < 64
+        lastMoving = moving
+        if (moving && same) {
+          const rect = {
+            x: moving.x / k + d.bounds.x,
+            y: moving.y / k + d.bounds.y,
+            width: moving.width / k,
+            height: moving.height / k
+          }
+          const win = world.windowAt({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 })
+          if (win?.browser) {
+            world.setVideo({ win: win.id, rect })
+            videoSeenAt = Date.now()
+          }
+        }
+      }
+      lastBitmap = bitmap
+      // Forgotten after three minutes without moving (a long pause, or the video closed).
+      if (Date.now() - videoSeenAt > 3 * 60_000) world.setVideo(null)
       // Walls to climb: long vertical edges inside a window.
       const walls: Wall[] = []
       const upright = steadyWalls.update(
@@ -927,6 +1237,78 @@ function start(): void {
   }
   const watchLines = setInterval(() => void scanLines(), 2500)
 
+  // ---------- hello ----------
+
+  // Good morning (the first time JM is on, 5 a.m. to noon), welcome back (after 10 minutes
+  // away), and party days: JM's birthday, and the day the cat moved in, a year or more on.
+  const notify = (title: string, body: string): void => {
+    if (Notification.isSupported())
+      new Notification({ title, body, icon: appIcon, silent: true }).show()
+  }
+  let wasAway = false
+  const hello = setInterval(() => {
+    if (!started || cat.current.hidden) return
+    const idle = powerMonitor.getSystemIdleTime()
+    if (idle >= 600) {
+      wasAway = true
+      return
+    }
+    if (idle > 3) return // JM has to be here, actually using the PC
+    if (world.windows()[0]?.busy) {
+      wasAway = false // gaming (or presenting): no fuss
+      return
+    }
+    const now = new Date()
+    const today = dayKey(now)
+    const name = profile().name
+    const jm = profile().callsMe
+    if (settings.mark('party') !== today) {
+      const birthday = settings.prefs.birthday === monthDay(now)
+      const adopted = journal.snapshot.adoptedAt
+      const years = adopted ? now.getFullYear() - new Date(adopted).getFullYear() : 0
+      const movedIn = adopted !== null && years > 0 && monthDay(new Date(adopted)) === monthDay(now)
+      if (birthday || movedIn) {
+        settings.setMark('party', today)
+        settings.setMark('morning', today)
+        wasAway = false
+        cat.greet('party')
+        if (birthday) {
+          notify(`Happy birthday, ${jm}!`, `${name} has been waiting all day to dance for you.`)
+          journal.noteLine(Date.now(), `It was ${jm}'s birthday! I danced for them.`)
+        } else {
+          const y = `${years} year${years > 1 ? 's' : ''}`
+          notify(`${name} moved in ${y} ago today`, `Thank you for looking after ${name}.`)
+          journal.noteLine(Date.now(), `${y} since I moved in with ${jm}. I danced.`)
+        }
+        return
+      }
+    }
+    const hour = now.getHours()
+    if (hour >= 5 && hour < 12 && settings.mark('morning') !== today) {
+      settings.setMark('morning', today)
+      wasAway = false
+      return cat.greet('morning')
+    }
+    if (wasAway) {
+      wasAway = false
+      cat.greet('back')
+    }
+  }, 5000)
+
+  // Health: how much memory and processor Pusa uses, in the log every hour (and 2 minutes after
+  // starting), so a slow leak would show.
+  const health = (): void => {
+    const all = app.getAppMetrics()
+    const mb = all.reduce((s, p) => s + p.memory.workingSetSize, 0) / 1024
+    const cpu = all.reduce((s, p) => s + p.cpu.percentCPUUsage, 0)
+    console.log(
+      `[health] ${all.length} processes, ${Math.round(mb)} MB memory, ${cpu.toFixed(1)}% CPU (average since last check)`
+    )
+  }
+  app.getAppMetrics() // starts the processor count
+  setTimeout(health, 2 * 60_000)
+  const healthCheck = setInterval(health, 60 * 60_000)
+
   // First run: meet the pet before it moves in. After that it just walks in.
   if (settings.profile) begin()
   else setup.open()
@@ -935,7 +1317,17 @@ function start(): void {
   if (is.dev) {
     const open = (process.env.PUSA_OPEN ?? '').split(',')
     if (open.includes('setup') && settings.profile) actions.openSetup()
-    if (open.includes('diary')) actions.openDiary()
+    if (open.includes('diary')) {
+      actions.openDiary()
+      // A picture of it to PUSA_DIARY_OUT.
+      const out = process.env.PUSA_DIARY_OUT
+      if (out)
+        setTimeout(async () => {
+          const image = await diary.capture()
+          if (image) writeFileSync(out, image.toPNG())
+          console.log('[dev] diary saved', out)
+        }, 5000)
+    }
     if (open.includes('talk')) setTimeout(() => openTalk('type'), 9000)
     // menu: opens the menu and saves a picture of it to PUSA_MENU_OUT.
     if (open.includes('menu'))
@@ -969,7 +1361,11 @@ function start(): void {
     clearInterval(diaryCheck)
     clearInterval(watchIdle)
     clearInterval(watchWindows)
+    clearInterval(reminders)
+    clearInterval(warmth)
     clearInterval(watchLines)
+    clearInterval(hello)
+    clearInterval(healthCheck)
     cursor.stop()
     save()
     journal.flush(true)

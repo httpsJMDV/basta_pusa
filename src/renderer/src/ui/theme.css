@@ -400,3 +400,33 @@ body {
     transition: none !important;
   }
 }
+
+/* A volume slider: an ink-bordered bar filled with gold up to the value, a square ink knob. */
+@layer components {
+  .pixel-range {
+    appearance: none;
+    height: 12px;
+    border: 2px solid var(--color-ink);
+    background: linear-gradient(
+      to right,
+      var(--color-gold) var(--fill, 50%),
+      var(--color-card) var(--fill, 50%)
+    );
+    cursor: pointer;
+  }
+  .pixel-range:disabled {
+    cursor: default;
+  }
+  .pixel-range::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: 20px;
+    border: 2px solid var(--color-card);
+    background: var(--color-ink);
+    box-shadow: 0 0 0 2px var(--color-ink);
+  }
+  .pixel-range:focus-visible {
+    outline: 3px solid var(--color-gold);
+    outline-offset: 2px;
+  }
+}

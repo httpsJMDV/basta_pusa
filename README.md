@@ -174,21 +174,90 @@ voice): pitch 1.26, purrs 1.12.
   (`src/shared/personality.ts`): lazy naps more, curious explores more, chaotic or "likes
   knocking things over" makes more mischief, clingy follows, shy hides longer, greedy goes for
   food, "dislikes being picked up" minds being carried. The AI already uses every setup answer.
+- **Little lives**: sitting about, it grooms, scratches an ear, kneads or loafs (always on a
+  warm PC: CPU busy for 30 s); sleepier at night, with the odd 3 a.m. zoomies; a water bowl
+  next to its food (and a drink after meals). Break reminders (on if "reminders to rest and
+  sleep" was picked in setup): after 50 minutes at the PC without a pause, it comes over with a
+  water-glass bubble (after midnight: a moon), until JM steps away. Quiet at night (10 p.m. to
+  7 a.m.): no sounds, far fewer meows. Size: small, medium or large (menu).
+- **Limits**: too tired (energy under 12), it will not walk, dance, roll or come, and lies down;
+  three tricks in a minute and it refuses the fourth; treats are real (they drop in and it
+  eats them), at most four in ten minutes; not hungry, it sniffs the bowl and leaves; rolling
+  over moves it, and at the end of a ledge it rolls right off; "Come here" climbs up to JM
+  when JM is up on something it can reach.
+- **Picking it up** is read from the real mouse button in the main process (`src/main/drag.ts`):
+  press on the cat and move to carry it, let go to drop or toss it, click to pat it.
+- **Trips for mischief**: when it means to knock a window down it sets out for the minimize
+  button, hopping up line by line (or climbing) until it is in reach; to bring the window back
+  it goes down to the taskbar and paws at it. Only while JM is not typing or using the mouse.
+- **Videos**: a playing video is spotted as the big patch of screen that keeps changing between
+  looks (`findMovingBox`); its bottom edge becomes a ledge, and the cat goes there and swipes
+  the middle of the video to pause it, then again to play it (it never leaves a video paused).
+- **Toys in JM's hand**: toys and snacks can be picked up with the mouse and dropped or thrown.
+  Dangle one and the cat chases it, crouches, leaps and snatches it (a toy mouse gets
+  bunny-kicked, anything else carried off).
+- **Hanging** looks like hanging: front legs straight up with the paws on the edge, body
+  dangling, back feet paddling. Lines must be clearly visible before it uses them.
+- **Squash and stretch** when it leaves the ground and lands; a happy chirp ("brrp!") among
+  its sounds.
 - **Games are left alone**: a program filling the whole screen that is not an everyday app
   (browsers, VS Code, Office, Discord, Spotify and so on, see `EVERYDAY_APPS`) gets no ledges,
   no line search and no pranks.
 - Dev switch `PUSA_DEBUG_LINES=1` logs the lines found on each look.
 
+## What works (settings, hellos and care)
+
+- **App settings** (menu → **App settings**): volume slider (it mews at the new volume), sounds
+  and quiet nights, mischief level (**Off / Rare / Normal / Chaos**), break reminders
+  (**Off / 30 / 50 / 90 min**), presentations, JM's birthday, Start with Windows, and a link to
+  the log folder.
+- **Presentations & screen shares** (**Show (name)**, on by default): off, the cat and its
+  windows are left out of screen shares, recordings and screenshots (Windows 10 2004 or later),
+  and it steps out of sight while a PowerPoint slide show or presenter view, or Google Slides,
+  fills the screen, coming back when it ends. Slideshows are never pranked either way.
+- **Bring back**: when it has knocked windows down or paused a video, the menu says so with a
+  **Bring back** button that puts everything back at once; it then leaves the windows alone for
+  20 minutes. Turning mischief off also brings everything back. It never presses play on a
+  video JM already started again (the screen look sees it moving).
+- **Videos only on YouTube**: the pause trick is only for real YouTube tabs, because the media
+  key pauses whatever is playing (Spotify too).
+- **Hellos**: the first time JM is at the PC between 5 a.m. and noon it comes over ("good
+  morning"); back after 10 minutes or more away, it trots over with a chirp (a sleeping cat
+  sleeps on); on JM's birthday, and every year on the day it moved in, it dances, a Windows
+  notification says so, and the diary remembers. Never while a game or slideshow is in front.
+- **Milestones** in the diary: every achievement on a timeline from the day it moved in, with
+  the skin each one unlocked, and the one it is closest to next.
+- **Bouncing off the screen's sides**: thrown hard at the side of the screen, the cat (and toys)
+  hit it and fly back off at about half the speed.
+- **Log**: everything it prints, and any crash, goes to `%APPDATA%\Pusa\logs\pusa.log` (at about
+  1 MB it becomes `pusa.old.log`), with a line every hour on how much memory and processor Pusa
+  uses. Sitting still it draws 12 frames a second (20 with zzz or hearts, 60 only while moving),
+  so it stays light on the PC.
+
+## Download
+
+The installer is on the [Releases page](https://github.com/httpsJMDV/basta_pusa/releases): run
+`Pusa-Setup-<version>.exe`. Installed copies update themselves from there.
+
+`Pusa-Setup-<version>.exe` is the installer, not the app: running it again installs again (that
+is also how to update by hand). To open the cat, use the **Pusa** shortcut on the desktop or in
+the Start menu; with Start with Windows on it opens by itself at sign-in.
+
+**Making a release**: bump `version` in `package.json`, merge, then push a tag:
+`git tag v0.2.0 && git push origin v0.2.0`. The Release workflow
+(`.github/workflows/release.yml`) runs the tests, builds the installer on Windows and publishes it
+with `latest.yml`, which installed apps read to update.
+
 ## Installing (Windows)
 
 `npm run build:win` makes `dist/Pusa-Setup-<version>.exe`: a one-click installer for the
-current Windows user (no admin). The installed app keeps its data in `%APPDATA%Pusa`, the
+current Windows user (no admin). The installed app keeps its data in `%APPDATA%\Pusa`, the
 same place as the development version, so the same cat moves in. Close the development
 version first: only one Pusa runs per data folder. The installer is not signed, so Windows
 SmartScreen may warn the first time (More info → Run anyway). The installed app reads its
 Groq keys from setup (saved encrypted), not from `.env`.
 
-- **Start with Windows** (menu switch, on by default): the installed app registers itself to open
+- **Start with Windows** (menu → App settings, on by default): the installed app registers itself to open
   at sign-in. The development version never does.
 - `pets/` ships next to the app (`resources/pets`), so skins and sounds can be swapped without a
   rebuild; koffi's native part is unpacked from the archive so window reading works.

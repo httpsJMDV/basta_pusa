@@ -1,7 +1,7 @@
 {
   "name": "basta-pusa",
   "productName": "Pusa",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A desktop cat with its own mind that lives on your Windows desktop",
   "main": "./out/main/index.js",
   "author": "JM",
@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
+    "electron-updater": "^6.8.11",
     "koffi": "^3.3.8"
   },
   "devDependencies": {

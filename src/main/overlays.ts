@@ -13,7 +13,10 @@ interface Overlay {
  */
 export class Overlays {
   private overlays: Overlay[] = []
+  /** JM's "Hidden" switch. */
   private visible = true
+  /** Left out of screen shares and recordings. */
+  private protect = false
 
   constructor(
     private readonly preload: string,
@@ -61,6 +64,7 @@ export class Overlays {
     win.setAlwaysOnTop(true, 'screen-saver')
     win.setIgnoreMouseEvents(true, { forward: true })
     win.setBounds(bounds) // again after creation: Windows can shift it on monitors with other scaling
+    if (this.protect) win.setContentProtection(true)
     win.once('ready-to-show', () => {
       if (this.visible) win.showInactive()
     })
@@ -82,9 +86,19 @@ export class Overlays {
   setVisible(visible: boolean): void {
     this.visible = visible
     for (const o of this.overlays) {
+      if (o.win.isDestroyed()) continue
       if (visible) o.win.showInactive()
       else o.win.hide()
     }
+  }
+
+  /**
+   * Left out of screen shares, recordings and screenshots (Windows 10 2004 and later leave the
+   * window out of the picture entirely), or shown in them like any other window.
+   */
+  setProtected(on: boolean): void {
+    this.protect = on
+    for (const o of this.overlays) if (!o.win.isDestroyed()) o.win.setContentProtection(on)
   }
 
   broadcast(channel: string, payload: unknown): void {

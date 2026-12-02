@@ -15,6 +15,8 @@ export interface DesktopWindow {
   youtube: boolean
   /** The program's file name without .exe, lower case ("code", "chrome"). */
   program: string
+  /** A slideshow (PowerPoint's slide show or presenter view, or Google Slides). */
+  slides: boolean
 }
 
 type Api = {
@@ -211,7 +213,10 @@ export function listWindows(ownPid: number): DesktopWindow[] {
       tab: hash(title),
       browser,
       youtube: browser && /youtube/i.test(title),
-      program
+      program,
+      slides:
+        (program === 'powerpnt' && /slide ?show|presenter view/i.test(title)) ||
+        (browser && /google slides/i.test(title))
     })
   }
   return out
@@ -231,6 +236,12 @@ export function minimizeWindow(id: number): boolean {
   return w.iconic(id)
 }
 
+/** Is that window minimized? */
+export function isMinimized(id: number): boolean {
+  const w = load()
+  return !!w && w.iconic(id)
+}
+
 /** Bring back a window, but only if it is still minimized (JM may have done it already). */
 export function restoreWindow(id: number): boolean {
   const w = load()
@@ -245,4 +256,32 @@ export function pressPlayPause(): void {
   if (!w) return
   w.keyEvent(VK_MEDIA_PLAY_PAUSE, 0, KEYEVENTF_EXTENDEDKEY, 0)
   w.keyEvent(VK_MEDIA_PLAY_PAUSE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+}
+
+const VK_LBUTTON = 0x01
+const VK_RBUTTON = 0x02
+const SM_SWAPBUTTON = 23
+
+type MouseApi = { keyState: (vk: number) => number; metric: (i: number) => number }
+let mouseApi: MouseApi | null | undefined
+
+/**
+ * Is the main mouse button held down right now (the real button, read from Windows)? Respects
+ * left-handed mice (buttons swapped in Windows settings).
+ */
+export function mainButtonDown(): boolean {
+  if (mouseApi === undefined) {
+    try {
+      const user32 = koffi.load('user32.dll')
+      mouseApi = {
+        keyState: user32.func('int16_t __stdcall GetAsyncKeyState(int vKey)'),
+        metric: user32.func('int __stdcall GetSystemMetrics(int index)')
+      }
+    } catch {
+      mouseApi = null
+    }
+  }
+  if (!mouseApi) return false
+  const swapped = mouseApi.metric(SM_SWAPBUTTON) !== 0
+  return (mouseApi.keyState(swapped ? VK_RBUTTON : VK_LBUTTON) & 0x8000) !== 0
 }

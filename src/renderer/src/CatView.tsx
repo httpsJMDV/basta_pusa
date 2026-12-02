@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { extend, useApplication, useTick } from '@pixi/react'
 import { Container, Graphics, Sprite, type Ticker } from 'pixi.js'
-import { playSay, setPurring } from './meowPlayer'
-import type { AnimName, CatState, Point, Rect } from '../../shared/types'
+import { playSay, setPurring, setVolume } from './meowPlayer'
+import type { AnimName, CatState, Point, Prefs, Rect } from '../../shared/types'
 import { isMoving, positionAt } from '../../shared/motion'
 import { isSkinChoice, resolveSkin, type SkinChoice, type SkinId } from '../../shared/skins'
 import { subtract } from '../../shared/rects'
-import { headOf, pixelScale, resolveAnim } from '../../shared/pet'
+import { SIZES, headOf, pixelScale, resolveAnim, type CatSize } from '../../shared/pet'
 import type { FrameSet, LoadedPet } from './pet/loadPet'
 import { ThingsView, type ThingTextures } from './things'
 import {
@@ -34,8 +34,6 @@ interface Props {
   initial: CatState
 }
 
-/** How far the cursor must move with the button down before it counts as picking the cat up. */
-const DRAG_START_PX = 4
 /** How often stroking is reported to the main process. */
 const STROKE_EVERY_MS = 120
 
@@ -74,8 +72,6 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
     blinkUntil: 0,
     interactive: false,
     pointer: '',
-    pressed: null as Point | null,
-    grabbed: false,
     swing: { angle: 0, speed: 0, lastX: 0, vx: 0 },
     stroke: { last: null as Point | null, total: 0, sentAt: 0 },
     fx: null as Effects | null,
@@ -87,11 +83,15 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
     skin: 'classic' as SkinChoice,
     drawSkin: 'classic' as SkinId,
     skinCheckedAt: 0,
+    quietNights: true,
+    /** What we last told the main process is under the cursor. */
+    hover: null as 'cat' | number | null,
+    size: 'medium' as CatSize,
+    /** A quick squash or stretch: 'up' on take-off, 'land' on touching down. */
+    squash: { kind: '' as '' | 'up' | 'land', at: 0 },
     /** The last speech bubble that was played out loud, so each one plays once. */
     heardSay: ''
   })
-
-  const scale = pixelScale(pet.config.scale, window.devicePixelRatio)
 
   const frameSet = useCallback(
     (name: AnimName): FrameSet => {
@@ -157,14 +157,23 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
         L.animName = s.anim
         L.animStart = performance.now()
       }
+      const was = L.state.motion
+      const now = s.motion
+      if (now.kind === 'fall' && now.vy < -100 && was !== now)
+        L.squash = { kind: 'up', at: performance.now() }
+      else if (was.kind === 'fall' && now.kind !== 'fall' && now.kind !== 'held')
+        L.squash = { kind: 'land', at: performance.now() }
       L.state = s
     })
     const offCursor = window.pusa.onCursor((p) => {
       live.current.cursor = p
     })
-    const prefs = (p: { sounds: boolean; skin: SkinChoice }): void => {
+    const prefs = (p: Prefs): void => {
       const L = live.current
       L.sounds = p.sounds
+      L.quietNights = p.quietNights
+      setVolume(typeof p.volume === 'number' ? p.volume : 0.7)
+      L.size = p.size in SIZES ? p.size : 'medium'
       L.skin = isSkinChoice(p.skin) ? p.skin : 'classic'
       L.skinCheckedAt = 0 // look again now
     }
@@ -177,60 +186,16 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
     }
   }, [])
 
-  // Mouse on the cat: click to pat, drag to pick up, right-click for the menu.
+  // Right-click on the cat: its menu. (Patting and picking it up are done by the main process
+  // from the real mouse button, which is more reliable in a click-through window.)
   useEffect(() => {
     const canvas = app.canvas
-    const L = live.current
-    const toDesktop = (e: PointerEvent): Point => ({
-      x: e.clientX + bounds.x,
-      y: e.clientY + bounds.y
-    })
-    const finish = (): void => {
-      L.pressed = null
-      L.grabbed = false
-    }
-    const down = (e: PointerEvent): void => {
-      if (e.button !== 0 || !hit(e.clientX, e.clientY)) return
-      L.pressed = { x: e.clientX, y: e.clientY }
-      canvas.setPointerCapture(e.pointerId)
-    }
-    const move = (e: PointerEvent): void => {
-      if (!L.pressed) return
-      if (L.grabbed) {
-        L.cursor = toDesktop(e) // smoother than waiting for the main process
-      } else if (Math.hypot(e.clientX - L.pressed.x, e.clientY - L.pressed.y) > DRAG_START_PX) {
-        L.grabbed = true
-        L.cursor = toDesktop(e)
-        window.pusa.grab()
-      }
-    }
-    const up = (e: PointerEvent): void => {
-      if (!L.pressed) return
-      if (L.grabbed) window.pusa.release()
-      else window.pusa.click()
-      finish()
-      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId)
-    }
-    const lost = (): void => {
-      if (L.grabbed) window.pusa.release()
-      finish()
-    }
     const menu = (e: MouseEvent): void => {
       e.preventDefault()
       if (hit(e.clientX, e.clientY)) window.pusa.showMenu()
     }
-    canvas.addEventListener('pointerdown', down)
-    canvas.addEventListener('pointermove', move)
-    canvas.addEventListener('pointerup', up)
-    canvas.addEventListener('lostpointercapture', lost)
     canvas.addEventListener('contextmenu', menu)
-    return () => {
-      canvas.removeEventListener('pointerdown', down)
-      canvas.removeEventListener('pointermove', move)
-      canvas.removeEventListener('pointerup', up)
-      canvas.removeEventListener('lostpointercapture', lost)
-      canvas.removeEventListener('contextmenu', menu)
-    }
+    return () => canvas.removeEventListener('contextmenu', menu)
   }, [app, bounds, hit])
 
   useEffect(() => {
@@ -282,6 +247,7 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
       if (L.animStart === 0) L.animStart = t
       if (L.nextBlink === 0) L.nextBlink = t + 3000
       const cursorHere = { x: L.cursor.x - bounds.x, y: L.cursor.y - bounds.y }
+      const scale = pixelScale(SIZES[L.size], window.devicePixelRatio)
 
       if (st.hidden) {
         sprite.visible = false
@@ -325,7 +291,11 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
       sprite.texture = set.textures[name === L.animName ? currentFrame(set, L.animStart) : 0]
       sprite.anchor.set(set.anchor[0], set.anchor[1])
       const flip = (pet.config.facing === 'right' ? 1 : -1) * st.facing
-      sprite.scale.set(scale * flip, scale)
+      // Squash and stretch: taller and thinner leaving the ground, flatter landing.
+      const k = Math.max(0, 1 - (t - L.squash.at) / (L.squash.kind === 'land' ? 170 : 130))
+      const sy = L.squash.kind === 'up' ? 1 + 0.12 * k : L.squash.kind === 'land' ? 1 - 0.16 * k : 1
+      const sx = L.squash.kind === 'up' ? 1 - 0.08 * k : L.squash.kind === 'land' ? 1 + 0.12 * k : 1
+      sprite.scale.set(scale * flip * sx, scale * sy)
 
       const p = positionAt(st.motion, now, L.cursor)
       sprite.position.set(p.x - bounds.x, p.y - bounds.y)
@@ -361,12 +331,20 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
 
       // Take the mouse only while it is on the cat (or dragging it); otherwise clicks go through.
       const over = hit(cursorHere.x, cursorHere.y)
-      setInteractive(L.pressed !== null || over)
-      setPointer(L.grabbed ? 'grabbing' : over ? 'grab' : '')
+      // What is under the cursor: the cat, or a toy JM can pick up.
+      const held = st.motion.kind === 'held' || st.items.some((i) => i.motion.kind === 'held')
+      const toy = over ? null : (fx.things?.hit(cursorHere.x, cursorHere.y) ?? null)
+      const target = over ? 'cat' : toy
+      if (target !== L.hover) {
+        L.hover = target
+        window.pusa.hover(target)
+      }
+      setInteractive(held || target !== null)
+      setPointer(held ? 'grabbing' : target !== null ? 'grab' : '')
 
       // Stroking: the cursor gliding over the cat with no button pressed.
       const sk = L.stroke
-      if (over && !L.pressed && sk.last) {
+      if (over && !held && sk.last) {
         sk.total += Math.min(200, Math.hypot(L.cursor.x - sk.last.x, L.cursor.y - sk.last.y))
       }
       sk.last = over ? { ...L.cursor } : null
@@ -384,7 +362,10 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
         fx.zzz.emitFrom(headX + scale * flip, headY, scale, t)
       const petted = sprite.visible && (st.anim === 'purr' || st.anim === 'rub')
       if (petted) fx.hearts.emitFrom(headX, headY - 2 * scale, scale, t)
-      setPurring(petted && L.sounds, st.drowsy)
+      const hour = new Date(now).getHours()
+      const hushed = L.quietNights && (hour >= 22 || hour < 7)
+      const loud = L.sounds && !hushed
+      setPurring(petted && loud, st.drowsy)
       fx.zzz.update(t)
       fx.hearts.update(t)
       // Speech (cat sounds) wins over the "feed me" bubble when both want the same spot.
@@ -394,28 +375,34 @@ export function CatView({ bounds, pet, skins, things, initial }: Props): React.J
         const key = `${st.say.text}|${st.say.until}`
         if (key !== L.heardSay) {
           L.heardSay = key
-          if (L.sounds) playSay(words)
+          if (loud) playSay(words)
         }
       }
       fx.speech.update(words, headX, headY - 3 * scale, t)
+      const need = st.need
       const asking =
-        !words && sprite.visible && st.need === 'food' && st.anim !== 'sleep' && st.anim !== 'eat'
-      fx.bubble.update(asking, headX, headY - 3 * scale, scale, t)
+        !words &&
+        sprite.visible &&
+        need !== null &&
+        (need !== 'food' || (st.anim !== 'sleep' && st.anim !== 'eat'))
+      fx.bubble.update(asking, headX, headY - 3 * scale, scale, t, need ?? 'food')
       // Toys, snacks and the bowl (the old drawn bowl only for a pet pack without pictures).
       const mouth = sprite.visible
         ? { x: headX + 3 * scale * flip, y: headY + 12 * scale, flip }
         : null
-      if (fx.things) fx.things.update(st.items, st.bowl, bounds, scale, now, L.cursor, mouth)
+      if (fx.things)
+        fx.things.update(st.items, st.bowl, bounds, scale, now, L.cursor, mouth, st.water)
       else fx.bowl.update(st.bowl, bounds, scale)
       fx.bed.update(st.bed, bounds, scale)
       fx.laser.update(st.laser, cursorHere)
 
-      // Save power: full speed only while something moves on this monitor.
-      const moving = isMoving(st.motion, now) || L.pressed !== null || st.laser
+      // Save power: full speed only while something moves on this monitor. Sitting or asleep, its
+      // frames change at most 12 times a second, so drawing more often would only use the PC.
+      const moving = isMoving(st.motion, now) || held || st.laser
       const effects = fx.zzz.active || fx.hearts.active || fx.bubble.active || fx.speech.active
-      ticker.maxFPS = moving ? 60 : !sprite.visible ? 8 : effects ? 30 : 24
+      ticker.maxFPS = moving ? 60 : !sprite.visible ? 6 : effects ? 20 : 12
     },
-    [bounds, frameSet, hit, pet, scale, setInteractive, setPointer]
+    [bounds, frameSet, hit, pet, setInteractive, setPointer]
   )
   useTick(tick)
 

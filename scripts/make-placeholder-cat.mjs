@@ -345,16 +345,31 @@ function climb(i) {
   return outline(f)
 }
 
-// Hanging from an edge by its front paws (the paws are at the top), legs kicking.
+// Hanging from an edge by its front paws (the paws are the very top row, hooked over the
+// edge), front legs stretched straight up, the body long and dangling, back feet scrabbling at
+// the wall and the tail swinging. Three frames: the feet paddle and the body sways.
+const HANG_ARM = ['ww', 'oo', 'oo', 'oo', 'oo']
+const HANG_BODY = [
+  '.ooooooo.',
+  'ooowwwooo',
+  'oodwwwdoo',
+  'ooowwwooo',
+  'oodwwwdoo',
+  '.ooooooo.',
+  '..ooooo..'
+]
 function hang(i) {
   const f = blank()
-  stamp(f, ['ww', 'oo', 'oo'], 10, 1)
-  stamp(f, ['ww', 'oo', 'oo'], 20, 1)
-  putHead(f, HEAD_BACK, 11, 3)
-  stamp(f, CLIMB_BODY, 11, 11)
-  stamp(f, FOOT_PUSH, i ? 11 : 12, 18)
-  stamp(f, FOOT_PUSH, i ? 20 : 19, 18)
-  stamp(f, HANG_TAIL.slice(0, 4), 16 + (i ? 1 : -1), 19)
+  const sway = i === 1 ? 1 : 0
+  stamp(f, HANG_ARM, 11, 0)
+  stamp(f, HANG_ARM, 19, 0)
+  putHead(f, HEAD_LOOK, 11 + sway, 3) // eyes up and to the side: "help"
+  stamp(f, HANG_BODY, 12 + sway, 11)
+  // Back feet: one up, one down, swapping, like pedalling at the wall.
+  const [l, r] = i === 0 ? [17, 19] : i === 1 ? [18, 18] : [19, 17]
+  stamp(f, ['oo', 'oo', 'ww'], 12 + sway, l)
+  stamp(f, ['oo', 'oo', 'ww'], 19 + sway, r)
+  stamp(f, ['o', 'o', 'd', 'o'], 16 + sway + (i === 2 ? 1 : i === 0 ? -1 : 0), 18)
   return outline(f)
 }
 
@@ -383,6 +398,50 @@ function kick(i) {
   stamp(f, ['ww'], 23, 20)
   stamp(f, ['ddoo'], 3, 20) // the tail, lashing
   putHead(f, HEAD_HAPPY, 19, 8)
+  return outline(f)
+}
+
+// ---------- idle fidgets ----------
+// Grooming: sitting, a front paw up at its mouth, eyes shut (licking it).
+function groom(i) {
+  const f = blank()
+  stamp(f, SIT_TAIL_A, 22, 18)
+  stamp(f, SIT_BODY, 10, 14)
+  putHead(f, HEAD_BLINK, 11, 5)
+  stamp(f, ['ww', 'oo', 'oo', 'oo'], 17, i ? 11 : 10)
+  if (!i) stamp(f, ['p'], 16, 12) // a little pink tongue
+  return outline(f)
+}
+
+// Scratching an ear with a back foot, head tipped.
+function scratch(i) {
+  const f = blank()
+  stamp(f, SIT_TAIL_B, 22, 18)
+  stamp(f, SIT_BODY, 10, 14)
+  putHead(f, HEAD_BLINK, 12, 6)
+  stamp(f, ['ww..', '.oo.', '..oo', '...o'], 7, i ? 7 : 8)
+  return outline(f)
+}
+
+// Kneading ("making biscuits"): standing, front paws pressing down in turn, eyes happy.
+function knead(i) {
+  const f = blank()
+  stamp(f, leg('d', 'c', false), 11, 17)
+  stamp(f, leg('d', 'c', i === 0), 17, 17)
+  stamp(f, WALK_TAIL_B, 1, 2)
+  stamp(f, WALK_BODY, 7, 11)
+  stamp(f, leg('o', 'w', false), 8, 17)
+  stamp(f, leg('o', 'w', i === 1), 20, 17)
+  putHead(f, HEAD_HAPPY, 19, 6)
+  return outline(f)
+}
+
+// A loaf: lying with its paws tucked under, awake (it blinks on the second frame).
+function loaf(i) {
+  const f = blank()
+  stamp(f, LOAF, 4, 16)
+  stamp(f, SLEEP_TAIL, 5, 21)
+  putHead(f, i ? HEAD_BLINK : HEAD, 17, 10)
   return outline(f)
 }
 
@@ -739,10 +798,11 @@ const buildSheet = () => [
   [roll(0), roll(1)],
   [dance(0), dance(1)],
   [climb(0), climb(1), climb(2), climb(3)],
-  [hang(0), hang(1)],
+  [hang(0), hang(1), hang(2), hang(1)],
   // Falling: belly up at first, twisting round, then feet down ready to land.
   [roll(0), pounce(), dangle(true)],
-  [kick(0), kick(1), kick(2), kick(1)]
+  [kick(0), kick(1), kick(2), kick(1)],
+  [groom(0), groom(1), scratch(0), scratch(1), knead(0), knead(1), loaf(0), loaf(1)]
 ]
 
 // ---------- PNG ----------
@@ -874,10 +934,19 @@ const ITEM_PALETTE = {
   P: [242, 150, 150], // tuna
   m: [178, 104, 56], // chicken
   M: [255, 246, 214], // milk (creamy, so it shows against the white rim)
+  a: [96, 176, 240], // water
+  A: [210, 238, 255], // a glint on the water
+  o: [214, 150, 70], // the treat: a golden fish cracker
   O: [255, 140, 90] // shrimp
 }
 const pad = (rows, h) => [...Array(h - rows.length).fill('.'.repeat(rows[0].length)), ...rows]
 const THINGS = {
+  treat: pad(
+    ['......oo..', '..oooooooo', '.oeooooooo', '..oooooooo', '......oo..'].map((r) =>
+      r.padEnd(16, '.')
+    ),
+    16
+  ),
   fish: pad(
     [
       '......ff........',
@@ -1008,7 +1077,20 @@ const FOOD_TOPS = {
     '..OOOOOOOOOOOOOOO.',
     ''
   ],
-  milk: ['..................', '..................', '..................', '..................', '']
+  milk: [
+    '..................',
+    '..................',
+    '..................',
+    '..................',
+    ''
+  ],
+  water: [
+    '..................',
+    '..................',
+    '..................',
+    '..................',
+    ''
+  ]
 }
 function bowlWith(food) {
   const rows = BOWL.map((r) => [...r])
@@ -1019,7 +1101,10 @@ function bowlWith(food) {
         if (ch !== '.') rows[1 + j][i] = ch
       })
     )
-    if (food === 'milk') {
+    if (food === 'water') {
+      rows[4] = [...'....aaaaaaaaaa....']
+      rows[5] = [...'WaaAaaaaaaaaaaaaaW']
+    } else if (food === 'milk') {
       rows[4] = [...'..MMMMMMMMMMMMMM..']
       rows[5] = [...'WMMMMMMMMMMMMMMMMW']
     }
@@ -1046,8 +1131,8 @@ function outlined(rows, w, h) {
     }
   return out
 }
-const ITEM_ORDER = ['fish', 'coffee', 'yarn', 'mouse', 'sock', 'spilled']
-const FOOD_ORDER = [null, 'kibble', 'fish', 'tuna', 'chicken', 'shrimp', 'milk']
+const ITEM_ORDER = ['fish', 'coffee', 'yarn', 'mouse', 'sock', 'spilled', 'treat']
+const FOOD_ORDER = [null, 'kibble', 'fish', 'tuna', 'chicken', 'shrimp', 'milk', 'water']
 const thingCells = ITEM_ORDER.map((k) => outlined(THINGS[k], 16, 16))
 const bowlCells = FOOD_ORDER.map((f) => outlined(bowlWith(f), 20, 12))
 const itemsPixel = (x, y) => {

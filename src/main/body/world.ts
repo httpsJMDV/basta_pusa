@@ -26,6 +26,8 @@ export interface Win {
   full?: boolean
   /** A game or other full-screen app: the cat never climbs into it or plays pranks on it. */
   busy?: boolean
+  /** A slideshow filling the screen: JM is presenting. */
+  presenting?: boolean
 }
 
 /**
@@ -68,7 +70,7 @@ export interface Wall {
 }
 
 /** Room a window's top edge needs above it (below the top of the screen) to sit on. */
-const HEADROOM = 90
+const HEADROOM = 76
 /** The resize border and rounded corners at each end of a window's top edge. */
 const EDGE_INSET = 10
 /** How close the feet must be to a surface to be standing on it. */
@@ -81,6 +83,15 @@ export class World {
   private wins: Win[] = []
   private lines: SeenLine[] = []
   private seenWalls: { win: number; dx: number; dy0: number; dy1: number }[] = []
+  /** The playing (or paused) video, relative to its window, in the tab it was seen in. */
+  private seenVideo: {
+    win: number
+    dx: number
+    dy: number
+    w: number
+    h: number
+    tab: number
+  } | null = null
 
   setScreens(screens: Screen[], primaryId: number): void {
     if (screens.length === 0) throw new Error('No screens')
@@ -143,6 +154,7 @@ export class World {
     const alive = new Set(this.wins.map((w) => w.id))
     this.lines = this.lines.filter((l) => alive.has(l.win))
     this.seenWalls = this.seenWalls.filter((w) => alive.has(w.win))
+    if (this.seenVideo && !alive.has(this.seenVideo.win)) this.seenVideo = null
     return moved
   }
 
@@ -234,6 +246,16 @@ export class World {
         tab: l.tab
       })
     }
+    // The bottom edge of a video is somewhere to sit (to reach its middle and pat it).
+    const v = this.video()
+    if (v)
+      out.push({
+        win: v.win,
+        kind: 'line',
+        x0: v.rect.x,
+        x1: v.rect.x + v.rect.width,
+        y: v.rect.y + v.rect.height
+      })
     return out.filter((l) => l.x1 - l.x0 >= minLength)
   }
 
@@ -250,6 +272,29 @@ export class World {
           dy1: w.y1 - win.rect.y
         })
     }
+  }
+
+  /** The video seen playing in a window (null: forget it). */
+  setVideo(v: { win: number; rect: Rect } | null): void {
+    const w = v && this.win(v.win)
+    this.seenVideo = w
+      ? {
+          win: w.id,
+          dx: v.rect.x - w.rect.x,
+          dy: v.rect.y - w.rect.y,
+          w: v.rect.width,
+          h: v.rect.height,
+          tab: w.tab
+        }
+      : null
+  }
+
+  /** Where the video is now, if it is in that window and its tab is showing. */
+  video(win?: number): { win: number; rect: Rect } | null {
+    const v = this.seenVideo
+    const w = v && this.win(v.win)
+    if (!v || !w || w.busy || w.tab !== v.tab || (win !== undefined && win !== v.win)) return null
+    return { win: v.win, rect: { x: w.rect.x + v.dx, y: w.rect.y + v.dy, width: v.w, height: v.h } }
   }
 
   /** Walls to climb, where their windows are now. */

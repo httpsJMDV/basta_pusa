@@ -25,6 +25,7 @@ const api: PusaApi = {
   onCatState: (cb) => listen<CatState>('cat:state', cb),
   onCursor: (cb) => listen<Point>('cursor', cb),
   setInteractive: (on) => ipcRenderer.send('overlay:interactive', on),
+  hover: (target) => ipcRenderer.send('overlay:hover', target),
   grab: () => ipcRenderer.send('cat:grab'),
   release: () => ipcRenderer.send('cat:release'),
   click: () => ipcRenderer.send('cat:click'),

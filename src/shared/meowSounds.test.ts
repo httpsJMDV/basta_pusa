@@ -26,3 +26,9 @@ describe('soundsFor', () => {
     expect(soundsFor('mrrp?')[0]).toEqual({ kind: 'trill', loud: false, question: true })
   })
 })
+
+describe('chirps', () => {
+  it('"brrp!" is the happy little chirp', () => {
+    expect(soundsFor('brrp! brrp!').map((c) => c.kind)).toEqual(['chirp', 'chirp'])
+  })
+})

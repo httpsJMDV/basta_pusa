@@ -36,6 +36,16 @@ export function fallSeconds(m: Extract<Motion, { kind: 'fall' }>): number {
   return Math.max(0, (-m.vy + Math.sqrt(disc)) / GRAVITY)
 }
 
+/**
+ * Seconds until a fall flying sideways reaches a side wall (minX or maxX), or Infinity if it
+ * lands first or is hardly moving sideways (slower than `minSpeed`).
+ */
+export function wallSeconds(m: Extract<Motion, { kind: 'fall' }>, minSpeed = 0): number {
+  if (Math.abs(m.vx) <= Math.max(minSpeed, 1e-6)) return Infinity
+  const t = ((m.vx > 0 ? m.maxX : m.minX) - m.x) / m.vx
+  return t >= 0 && t < fallSeconds(m) ? t : Infinity
+}
+
 /** True while the cat's position is changing on its own. */
 export function isMoving(m: Motion, t: number): boolean {
   if (m.kind === 'line') return t < m.t1

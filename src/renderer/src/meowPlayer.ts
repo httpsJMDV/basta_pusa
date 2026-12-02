@@ -12,6 +12,12 @@ let noise: AudioBuffer | null = null
 let clips: Partial<Record<SoundSlot, AudioBuffer[]>> = {}
 /** The pet's voice settings (pets/<pet>/config.json "voice"). */
 let petVoice = { pitch: 1, purrPitch: 1, volume: 1 }
+/** JM's volume setting: 0.7 is how it always sounded, 1 a little louder, 0 silent. */
+let master = 1
+
+export function setVolume(v: number): void {
+  master = Math.min(1, Math.max(0, v)) / 0.7
+}
 const lastPick: Partial<Record<SoundSlot, number>> = {}
 
 /** Recordings are levelled to about -20 dB; this brings them in line with the made-up sounds. */
@@ -23,7 +29,8 @@ const SLOT_OF: Record<SoundKind, SoundSlot> = {
   trill: 'trill',
   purr: 'purr',
   hiss: 'hiss',
-  mrr: 'trill' // a short, low trill
+  mrr: 'trill', // a short, low trill
+  chirp: 'chirp'
 }
 
 function audio(): AudioContext {
@@ -76,7 +83,9 @@ function pick(slot: SoundSlot): AudioBuffer | null {
 }
 
 /** Plays the sounds for a speech bubble ("mrrp? MEOW!"), one after another. */
-export function playSay(text: string, volume = 0.18): void {
+export function playSay(text: string, loudness = 0.18): void {
+  const volume = loudness * master
+  if (volume <= 0) return
   const cues = soundsFor(text)
   if (cues.length === 0) return
   const ac = audio()
@@ -132,7 +141,7 @@ export function setPurring(on: boolean, sleepy: boolean, volume = 0.18): void {
     src.playbackRate.value = petVoice.purrPitch
     const gain = ac.createGain()
     gain.gain.setValueAtTime(0, now)
-    gain.gain.linearRampToValueAtTime(volume * CLIP_GAIN * petVoice.volume, now + 0.6)
+    gain.gain.linearRampToValueAtTime(volume * master * CLIP_GAIN * petVoice.volume, now + 0.6)
     src.connect(gain).connect(ac.destination)
     src.start(now, Math.random() * buf.duration)
     purring = { src, gain }
@@ -166,6 +175,8 @@ function play(ac: AudioContext, cue: SoundCue, t0: number, volume: number): numb
       const pitch: [number, number, number] = cue.question ? [470, 560, 760] : [480, 640, 600]
       return voice(ac, t0, 0.32, pitch, [420, 1600], [560, 1400], vol, 28)
     }
+    case 'chirp':
+      return voice(ac, t0, 0.16, [700, 1000, 900], [480, 2100], [560, 1800], vol * 0.8, 30)
     case 'mrr':
       return voice(ac, t0, 0.26, [300, 340, 280], [380, 1100], [400, 1000], vol * 0.8, 22)
     case 'purr':

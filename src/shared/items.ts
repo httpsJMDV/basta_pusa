@@ -1,11 +1,11 @@
 // Things in the cat's world: toys and snacks JM drops in, and the food that goes in its bowl.
 // Each has a 16x16 picture in pets/<pet>/items.png, in this order (one row).
 
-export const ITEM_KINDS = ['fish', 'coffee', 'yarn', 'mouse', 'sock', 'spilled'] as const
+export const ITEM_KINDS = ['fish', 'coffee', 'yarn', 'mouse', 'sock', 'spilled', 'treat'] as const
 export type ItemKind = (typeof ITEM_KINDS)[number]
 
-/** What JM can give it (a spilled mug only happens). */
-export const GIVABLE: { kind: Exclude<ItemKind, 'spilled'>; label: string }[] = [
+/** What JM can give it (a spilled mug only happens; treats come from "Treat"). */
+export const GIVABLE: { kind: Exclude<ItemKind, 'spilled' | 'treat'>; label: string }[] = [
   { kind: 'fish', label: 'A fish' },
   { kind: 'coffee', label: 'A mug of coffee' },
   { kind: 'yarn', label: 'A ball of yarn' },
@@ -20,7 +20,8 @@ export const ITEM_USE: Record<ItemKind, 'eat' | 'play' | 'carry' | 'push' | 'non
   yarn: 'play',
   mouse: 'play',
   sock: 'carry',
-  spilled: 'none'
+  spilled: 'none',
+  treat: 'eat'
 }
 
 export const FOODS = ['kibble', 'fish', 'tuna', 'chicken', 'shrimp', 'milk'] as const
@@ -47,6 +48,9 @@ export const FOOD_FILLS: Record<Food, number> = {
 
 /** Where the bowl and foods sit in items.png: row 1, 20x12 each, bowl first. */
 export const BOWL_CELL = { w: 20, h: 12, row: 1 }
+/** The bowl of water, after the foods. */
+export const WATER_CELL = 7
+
 export function foodCell(food: Food | null): number {
   return food === null ? 0 : FOODS.indexOf(food) + 1
 }

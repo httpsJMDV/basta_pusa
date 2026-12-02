@@ -138,16 +138,44 @@
     },
     "hang": {
       "row": 14,
-      "frames": 2,
-      "fps": 6,
-      "anchor": [0.5, 0.04],
-      "head": [0, 6]
+      "frames": 4,
+      "fps": 9,
+      "anchor": [0.5, 0.02],
+      "head": [0, 4]
     },
     "kick": {
       "row": 16,
       "frames": 4,
       "fps": 11,
       "head": [7, -14]
+    },
+    "groom": {
+      "row": 17,
+      "start": 0,
+      "frames": 2,
+      "fps": 2.5,
+      "head": [0, -19]
+    },
+    "scratch": {
+      "row": 17,
+      "start": 2,
+      "frames": 2,
+      "fps": 9,
+      "head": [1, -18]
+    },
+    "knead": {
+      "row": 17,
+      "start": 4,
+      "frames": 2,
+      "fps": 2.2,
+      "head": [8, -18]
+    },
+    "loaf": {
+      "row": 17,
+      "start": 6,
+      "frames": 2,
+      "fps": 0.6,
+      "head": [6, -14]
     }
   },
   "sounds": {
@@ -157,7 +185,9 @@
       "sounds/meow-3.ogg",
       "sounds/meow-4.ogg",
       "sounds/meow-5.ogg",
-      "sounds/meow-6.ogg"
+      "sounds/meow-6.ogg",
+      "sounds/meow-7.ogg",
+      "sounds/meow-8.ogg"
     ],
     "loud": ["sounds/loud-4.ogg", "sounds/loud-5.ogg", "sounds/meow-2.ogg", "sounds/meow-6.ogg"],
     "mew": ["sounds/mew-1.ogg", "sounds/mew-2.ogg", "sounds/mew-3.ogg", "sounds/mew-4.ogg"],
@@ -165,7 +195,8 @@
     "purr": ["sounds/purr-1.ogg", "sounds/purr-2.ogg", "sounds/purr-3.ogg"],
     "hiss": ["sounds/hiss-1.ogg", "sounds/hiss-2.ogg"],
     "petting": ["sounds/purr-loop.ogg"],
-    "pettingSleepy": ["sounds/purr-loop-sleepy.ogg"]
+    "pettingSleepy": ["sounds/purr-loop-sleepy.ogg"],
+    "chirp": ["sounds/chirp-1.ogg", "sounds/chirp-2.ogg", "sounds/chirp-3.ogg"]
   },
   "voice": {
     "pitch": 1.26,

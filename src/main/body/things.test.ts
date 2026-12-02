@@ -240,3 +240,86 @@ describe('the toy mouse', () => {
     expect(last().items.some((it) => it.kind === 'mouse' && !it.carried)).toBe(true)
   })
 })
+
+describe('limits and little lives', () => {
+  it('too tired to dance: it yawns and lies down instead', () => {
+    makeCat({ hunger: 20, energy: 5, affection: 60 })
+    dropCatAt({ x: 600, y: 900 })
+    cat.command('dance')
+    expect(last().anim).toBe('yawn')
+    clock.advance(2500)
+    expect(last().anim).toBe('sleep')
+  })
+
+  it('rolling over near the end of a ledge, it rolls right off', () => {
+    world.setWindows([win(4, 0, 300, 600, 400, 300)]) // top from 310 to 690
+    dropCatAt({ x: 660, y: 400 })
+    expect(where().y).toBeCloseTo(600, 0)
+    cat.command('roll') // it faces right, towards the end
+    clock.advance(6000)
+    expect(where().y).toBeCloseTo(FLOOR, 0)
+  })
+
+  it('reminds JM to take a break, until JM does', () => {
+    dropCatAt({ x: 600, y: 900 })
+    cat.remind('break')
+    expect(last().need).toBe('break')
+    cat.stopReminding()
+    expect(last().need).toBeNull()
+  })
+
+  it('after a meal it usually has a drink from a water bowl beside it', () => {
+    makeCat({ hunger: 90, energy: 60, affection: 60 })
+    dropCatAt({ x: 600, y: 900 })
+    rnd = 0.3
+    cat.feedWith('kibble')
+    clock.advance(15_000)
+    expect(last().water).not.toBeNull()
+  })
+})
+
+describe('playing with JM', () => {
+  it('JM picks a toy up and drops it: it falls from the cursor', () => {
+    cat.give('yarn', { x: 700, y: 1000 })
+    clock.advance(3000)
+    const id = last().items.find((i) => i.kind === 'yarn')!.id
+    expect(cat.grabThing(id)).toBe(true)
+    expect(last().items.find((i) => i.id === id)!.motion.kind).toBe('held')
+    cursor = { x: 900, y: 500 }
+    cat.releaseThing({ x: 0, y: 0 })
+    clock.advance(4000)
+    expect(thing('yarn')!.y).toBeCloseTo(FLOOR, 0)
+  })
+
+  it('a toy thrown at the side of the screen bounces back off it', () => {
+    cat.give('yarn', { x: 700, y: 1000 })
+    clock.advance(3000)
+    const id = last().items.find((i) => i.kind === 'yarn')!.id
+    cat.grabThing(id)
+    cursor = { x: 1600, y: 500 }
+    cat.releaseThing({ x: 1600, y: 0 }) // 960 px/s to the right
+    clock.advance(6000)
+    const at = thing('yarn')!
+    expect(at.y).toBeCloseTo(FLOOR, 0)
+    expect(at.x).toBeLessThan(1920 - 30)
+  })
+
+  it('a toy mouse dangled just above it gets snatched out of JM’s hand and bunny-kicked', () => {
+    dropCatAt({ x: 600, y: 900 })
+    cat.give('mouse', { x: 1500, y: 1000 })
+    clock.advance(3000)
+    const id = last().items.find((i) => i.kind === 'mouse')!.id
+    cat.grabThing(id)
+    cursor = { x: 640, y: 960 }
+    let snatched = false
+    for (let i = 0; i < 80 && !snatched; i++) {
+      cat.react({ p: cursor, speed: 0, stillMs: 0 })
+      clock.advance(50)
+      snatched = cat.takeSnatch()
+    }
+    expect(snatched).toBe(true)
+    expect(last().items.some((i) => i.motion.kind === 'held')).toBe(false)
+    clock.advance(1500)
+    expect(last().anim).toBe('kick')
+  })
+})

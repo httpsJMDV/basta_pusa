@@ -136,6 +136,33 @@ describe('Cat body', () => {
     expect(p.x).toBeLessThanOrEqual(1920 - 40)
   })
 
+  it('thrown at the side of the screen, it hits it and bounces back off it', () => {
+    cat.start()
+    const events: string[] = []
+    cat = new Cat({
+      pet,
+      world,
+      now: clock.now,
+      random: () => rnd,
+      cursor: () => cursor,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      emit: (s) => states.push(s),
+      onEvent: (e) => events.push(e)
+    })
+    cat.start()
+    cat.grab()
+    cursor = { x: 1700, y: 200 }
+    cat.release({ x: 1800, y: -600 }) // 900 px/s to the right
+    clock.advance(400)
+    expect(events).toContain('bonked')
+    expect(cat.current.facing).toBe(-1) // coming back off the wall
+    clock.advance(3000)
+    const p = cat.position()
+    expect(p.y).toBe(FLOOR)
+    expect(p.x).toBeLessThan(1920 - 60) // it ended up back off the wall, not stuck against it
+  })
+
   it('wakes up when clicked, a little grumpy', () => {
     settle()
     cat.command('sleep')
@@ -363,9 +390,24 @@ describe('Cat food and play', () => {
     cat = makeCat({ hunger: 50, energy: 80, affection: 50 })
     settle()
     cat.command('treat')
-    expect(cat.current.anim).toBe('purr')
-    expect(cat.getStats().hunger).toBeLessThan(37)
+    // A real treat drops in beside it; it goes over and eats it.
+    expect(states[states.length - 1].items.some((i) => i.kind === 'treat')).toBe(true)
+    clock.advance(10_000)
+    expect(states[states.length - 1].items.some((i) => i.kind === 'treat')).toBe(false)
+    expect(cat.getStats().hunger).toBeLessThan(40)
     expect(cat.getStats().affection).toBeGreaterThan(53)
+  })
+
+  it('will not take a fifth treat in ten minutes', () => {
+    cat = makeCat({ hunger: 50, energy: 80, affection: 50 })
+    settle()
+    for (let i = 0; i < 4; i++) {
+      cat.command('treat')
+      clock.advance(10_000)
+    }
+    cat.command('treat')
+    expect(states[states.length - 1].items.some((i) => i.kind === 'treat')).toBe(false)
+    expect(cat.current.anim).toBe('sulk')
   })
 
   it('chases the laser dot and pounces on it, for a minute', () => {
@@ -449,6 +491,23 @@ describe('Cat and its soul', () => {
     cat.release({ x: 3000, y: 0 })
     expect(events).toEqual(['petted', 'picked_up', 'tossed'])
     expect(cat.current.say?.text).toBe('MRAOW!')
+  })
+
+  it('says hello: comes over in the morning, dances on a party day', () => {
+    settle()
+    cat.greet('morning')
+    expect(cat.current.say?.text).toBe('mrrrow~ mrrp!')
+    expect(['walk', 'run']).toContain(cat.current.anim) // on its way over to JM
+    clock.advance(20_000)
+    cat.greet('party')
+    expect(cat.current.anim).toBe('dance')
+  })
+
+  it('a sleeping cat sleeps on when JM is back from a short break', () => {
+    settle()
+    cat.command('sleep')
+    cat.greet('back')
+    expect(cat.current.anim).toBe('sleep')
   })
 
   it('describes what it is doing for the soul', () => {
