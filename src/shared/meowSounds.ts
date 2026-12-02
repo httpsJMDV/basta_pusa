@@ -1,7 +1,7 @@
 // Which sounds to play for a speech bubble: one per cat word, at most three, so the cat is
 // heard but never noisy. The overlay turns each into synthesised audio.
 
-export type SoundKind = 'meow' | 'mew' | 'trill' | 'purr' | 'hiss' | 'mrr'
+export type SoundKind = 'meow' | 'mew' | 'trill' | 'purr' | 'hiss' | 'mrr' | 'chirp'
 
 export interface SoundCue {
   kind: SoundKind
@@ -32,6 +32,7 @@ export function soundsFor(text: string): SoundCue[] {
 
 function kindOf(w: string): SoundKind | null {
   if (/^z+$/.test(w)) return null // snoring is shown, not heard
+  if (/^b+r+[rp]*t*$/.test(w)) return 'chirp' // "brrp!": the happy little chirp
   if (/^p+u*r+t*$/.test(w)) return 'purr'
   if (/^h+i*s+$/.test(w)) return 'hiss'
   if (/^(hm+p*h*|e+h+)$/.test(w)) return 'mrr'

@@ -1,5 +1,6 @@
 import type { AchievementData } from './achievements'
 import type { Food, ItemKind } from './items'
+import type { CatSize } from './pet'
 import type { SkinChoice } from './skins'
 
 // Types shared by the main process (the cat's body) and the overlay windows (what you see).
@@ -26,6 +27,10 @@ export type AnimName =
   | 'hang' // front paws on a ledge's edge, body hanging below (the paws are its point)
   | 'climb' // scrambling up over an edge
   | 'kick' // on its side hugging a toy, back feet kicking it (a bunny-kick)
+  | 'groom' // licking a paw
+  | 'scratch' // scratching an ear with a back foot
+  | 'knead' // "making biscuits"
+  | 'loaf' // lying with its paws tucked under, awake
 
 export interface Point {
   x: number
@@ -103,7 +108,7 @@ export interface PetConfig {
  * drowsy one.
  */
 export type SoundSlot =
-  'meow' | 'loud' | 'mew' | 'trill' | 'purr' | 'hiss' | 'petting' | 'pettingSleepy'
+  'meow' | 'loud' | 'mew' | 'chirp' | 'trill' | 'purr' | 'hiss' | 'petting' | 'pettingSleepy'
 
 /** What the overlays get when they load a pet: its config and the bytes of each sheet and sound. */
 export interface PetBundle {
@@ -159,8 +164,13 @@ export interface CatState {
   facing: 1 | -1
   motion: Motion
   hidden: boolean
-  /** Shows a bubble above its head asking for something. */
-  need: 'food' | null
+  /**
+   * A bubble above its head asking for something: food, or (as a reminder) a break, or bed when
+   * it is very late.
+   */
+  need: 'food' | 'break' | 'sleep' | null
+  /** Its water bowl, if it has one out. */
+  water: Point | null
   bowl: Bowl | null
   /** Laser play: a red dot is drawn at the cursor and the cat chases it. */
   laser: boolean
@@ -314,6 +324,19 @@ export interface DiaryInfo {
   adoptedAt: number | null
   /** When the next entry is due. */
   nextAt: number | null
+  /** Achievements it has earned, oldest first. */
+  milestones: Milestone[]
+  /** The achievement it is closest to earning next, if any are left. */
+  nextUp: { title: string; how: string; have: number; goal: number } | null
+}
+
+export interface Milestone {
+  id: string
+  title: string
+  how: string
+  skinLabel: string
+  /** When it was earned (ms). */
+  at: number
 }
 
 /** What the preload script exposes to the diary window as `window.pusaDiary`. */
@@ -332,7 +355,31 @@ export interface Prefs {
   skin: SkinChoice
   /** Opens when Windows starts (the installed app only). */
   startWithWindows: boolean
+  /** It reminds JM to take breaks (and, very late, to go to bed). */
+  reminders: boolean
+  /** From 10 p.m. to 7 a.m.: no sounds, and far fewer meows. */
+  quietNights: boolean
+  /** How big the cat is. */
+  size: CatSize
+  /** How loud its sounds are, 0 to 1 (0.7 is how it always sounded). */
+  volume: number
+  /** Minutes at the PC without a real pause before it reminds JM to take a break. */
+  reminderMinutes: ReminderMinutes
+  /** How naughty it is when mischief is on. */
+  mischiefLevel: MischiefLevel
+  /**
+   * Shown in screen shares, recordings and PowerPoint slideshows. Off: screen shares and
+   * recordings leave it out, and it steps out of sight while a slideshow is on screen.
+   */
+  showInShares: boolean
+  /** JM's birthday, "MM-DD", or null if JM did not say. */
+  birthday: string | null
 }
+
+export type MischiefLevel = 'rare' | 'normal' | 'chaos'
+export const MISCHIEF_LEVELS: MischiefLevel[] = ['rare', 'normal', 'chaos']
+export type ReminderMinutes = 30 | 50 | 90
+export const REMINDER_MINUTES: ReminderMinutes[] = [30, 50, 90]
 
 // ---------- Talking to the cat (voice or typing) ----------
 
@@ -381,6 +428,8 @@ export interface PusaApi {
   onCursor(cb: (p: Point) => void): () => void
   /** True while the cursor is over the cat, so this window takes the mouse instead of passing it through. */
   setInteractive(on: boolean): void
+  /** What is under the cursor on this overlay: the cat, a toy (its id), or nothing. */
+  hover(target: 'cat' | number | null): void
   grab(): void
   release(): void
   click(): void
@@ -407,6 +456,18 @@ export interface MenuData {
   mischief: boolean
   skin: SkinChoice
   startWithWindows: boolean
+  reminders: boolean
+  quietNights: boolean
+  size: CatSize
+  volume: number
+  reminderMinutes: ReminderMinutes
+  mischiefLevel: MischiefLevel
+  showInShares: boolean
+  birthday: string | null
+  /** What it has knocked over and not put back yet: windows still down, a video it paused. */
+  mess: { windows: number; video: boolean }
+  /** Pusa's version, for the settings page. */
+  version: string
   hasProfile: boolean
   /** Developer items are shown. */
   dev: boolean
@@ -414,7 +475,17 @@ export interface MenuData {
 }
 
 export type MenuCommand =
-  'come' | 'treat' | 'laser' | 'sit' | 'walk' | 'sleep' | 'roll' | 'dance' | 'away' | 'feed'
+  | 'come'
+  | 'treat'
+  | 'laser'
+  | 'sit'
+  | 'walk'
+  | 'sleep'
+  | 'roll'
+  | 'dance'
+  | 'away'
+  | 'feed'
+  | 'water'
 
 export type MenuAction =
   | { do: 'talk' }
@@ -426,6 +497,16 @@ export type MenuAction =
   | { do: 'sounds'; on: boolean }
   | { do: 'mischief'; on: boolean }
   | { do: 'startup'; on: boolean }
+  | { do: 'reminders'; on: boolean }
+  | { do: 'quiet'; on: boolean }
+  | { do: 'size'; size: CatSize }
+  | { do: 'volume'; value: number }
+  | { do: 'reminderMinutes'; minutes: ReminderMinutes }
+  | { do: 'mischiefLevel'; level: MischiefLevel | 'off' }
+  | { do: 'shares'; on: boolean }
+  | { do: 'birthday'; date: string | null }
+  | { do: 'bringBack' }
+  | { do: 'logs' }
   | { do: 'diary' }
   | { do: 'setup' }
   | { do: 'think' }

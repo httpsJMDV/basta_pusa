@@ -4,9 +4,11 @@ import { PixelCat } from '../ui/PixelCat'
 
 // The cat's diary, in the portfolio's style: the entries on the left like a menu (the open
 // one on a gold bar), the open entry on the right with its numbers underneath. The cat writes
-// one entry every three days.
+// one entry every three days. "Milestones" at the top of the list shows what it has achieved.
 
 const DAY_MS = 24 * 3_600_000
+/** The list item for the achievements timeline (entry ids are never this). */
+const MILESTONES = 'milestones'
 
 const fmtDay = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 const fmtFull = new Intl.DateTimeFormat('en-US', {
@@ -41,7 +43,10 @@ function Prose({ text }: { text: string }): React.JSX.Element {
 
 export function Diary(): React.JSX.Element {
   const [info, setInfo] = useState<DiaryInfo | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
+  // Developers can open it on the milestones (#milestones) to look at them.
+  const [selected, setSelected] = useState<string | null>(() =>
+    location.hash === '#milestones' ? MILESTONES : null
+  )
   // The time of the last load: render stays pure, and "next in" updates on each load and focus.
   const [now, setNow] = useState(0)
 
@@ -66,7 +71,10 @@ export function Diary(): React.JSX.Element {
 
   if (!info) return <div className="h-full" />
 
-  const entry = info.entries.find((e) => e.id === selected) ?? info.entries[0] ?? null
+  const showMilestones = selected === MILESTONES
+  const entry = showMilestones
+    ? null
+    : (info.entries.find((e) => e.id === selected) ?? info.entries[0] ?? null)
   const nextIn = info.nextAt === null ? null : Math.max(0, info.nextAt - now)
   const total = info.entries.length
 
@@ -100,6 +108,24 @@ export function Diary(): React.JSX.Element {
         </header>
 
         <nav className="relative z-10 flex-1 overflow-y-auto border-t-2 border-ink px-4 py-4">
+          <button
+            onClick={() => setSelected(MILESTONES)}
+            className={`relative mb-4 block w-full px-4 py-3 text-left transition-transform ${
+              showMilestones
+                ? 'bg-paper [filter:drop-shadow(5px_5px_0_#16140f)]'
+                : 'hover:translate-x-1 hover:bg-paper/40'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="tag">Milestones</span>
+              <span className="text-[0.66rem] font-bold tracking-[0.12em] text-ink/70 uppercase">
+                {info.milestones.length} earned
+              </span>
+            </div>
+            <div className="mt-2 font-display text-[1.25rem] leading-tight tracking-[0.02em] uppercase">
+              What {info.name} has done
+            </div>
+          </button>
           {total === 0 ? (
             <p className="px-3 text-[0.85rem] leading-relaxed text-ink/80">
               No entries yet. The first one arrives after three days together.
@@ -139,7 +165,9 @@ export function Diary(): React.JSX.Element {
 
       {/* ---------- right: the open entry ---------- */}
       <main className="relative min-w-0 flex-1 overflow-y-auto">
-        {entry ? (
+        {showMilestones ? (
+          <Milestones info={info} />
+        ) : entry ? (
           <Entry
             key={entry.id}
             entry={entry}
@@ -230,6 +258,77 @@ function Entry({
             </div>
           )}
         </section>
+      </div>
+    </article>
+  )
+}
+
+/** Its achievements on a timeline, oldest first, from the day it moved in. */
+function Milestones({ info }: { info: DiaryInfo }): React.JSX.Element {
+  const items = [
+    ...(info.adoptedAt
+      ? [
+          {
+            id: 'moved-in',
+            title: 'Moved in',
+            how: `${info.name} came to live on your desktop`,
+            skinLabel: '',
+            at: info.adoptedAt
+          }
+        ]
+      : []),
+    ...info.milestones
+  ]
+  const next = info.nextUp
+  return (
+    <article className="relative mx-auto max-w-[720px] px-12 pt-12 pb-16">
+      <div className="slide-in relative">
+        <span className="eyebrow">Milestones · {info.milestones.length} earned</span>
+        <h2 className="title mt-3 text-[3rem]">
+          <span>What {info.name} has done</span>
+        </h2>
+
+        <ol className="relative mt-10 border-l-[3px] border-gold pl-8">
+          {items.map((m) => (
+            <li key={m.id} className="relative mb-7 last:mb-0">
+              <span className="absolute top-1 -left-[40.5px] h-3.5 w-3.5 border-2 border-ink bg-gold" />
+              <span className="eyebrow text-[0.62rem]">{fmtFull.format(m.at)}</span>
+              <div className="mt-1 font-display text-[1.6rem] leading-tight tracking-[0.02em] uppercase">
+                {m.title}
+              </div>
+              <div className="mt-0.5 text-[0.95rem] text-ink-2">{m.how}</div>
+              {m.skinLabel && (
+                <span className="tag mt-2 inline-block">New skin: {m.skinLabel}</span>
+              )}
+            </li>
+          ))}
+        </ol>
+        {info.milestones.length === 0 && (
+          <p className="lede mt-6 max-w-[460px]">
+            Nothing earned yet. Everything {info.name} does by itself counts toward one.
+          </p>
+        )}
+
+        {next && (
+          <div className="panel mt-12 px-5 py-4">
+            <span className="eyebrow">Closest to next</span>
+            <div className="mt-1 flex items-baseline justify-between gap-4">
+              <span className="font-display text-[1.4rem] leading-tight uppercase">
+                {next.title}
+              </span>
+              <span className="font-display text-[1.1rem]">
+                {next.have}/{next.goal}
+              </span>
+            </div>
+            <div className="text-[0.9rem] text-ink-2">{next.how}</div>
+            <div className="mt-3 h-3 border-[1.5px] border-ink bg-card">
+              <span
+                className="block h-full bg-gold"
+                style={{ width: `${(next.have / next.goal) * 100}%` }}
+              />
+            </div>
+          </div>
+        )}
       </div>
     </article>
   )

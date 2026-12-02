@@ -1,6 +1,7 @@
 import { Tray, nativeImage } from 'electron'
 import type { AchievementData } from '../shared/achievements'
 import type { Food, ItemKind } from '../shared/items'
+import type { CatSize } from '../shared/pet'
 import type { SkinChoice } from '../shared/skins'
 import type { MindState, Mood, Stats } from '../shared/types'
 import type { CatCommand } from './body/cat'
@@ -25,6 +26,12 @@ export interface TrayActions {
   setMischief: (on: boolean) => void
   startWithWindows: () => boolean
   setStartWithWindows: (on: boolean) => void
+  reminders: () => boolean
+  setReminders: (on: boolean) => void
+  quietNights: () => boolean
+  setQuietNights: (on: boolean) => void
+  size: () => CatSize
+  setSize: (size: CatSize) => void
   skin: () => SkinChoice
   setSkin: (skin: SkinChoice) => void
   achievements: () => AchievementData

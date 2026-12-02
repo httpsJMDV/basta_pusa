@@ -208,6 +208,7 @@ describe('mischief', () => {
   let calls: string[]
   let allowed: boolean
   let typing: boolean
+  let seenAt: () => number
 
   function naughtyCat(): void {
     calls = []
@@ -227,7 +228,9 @@ describe('mischief', () => {
         typing: () => typing,
         minimize: (id) => (calls.push(`minimize ${id}`), true),
         restore: (id) => (calls.push(`restore ${id}`), true),
-        playPause: () => void calls.push('playPause')
+        isDown: () => true,
+        playPause: () => void calls.push('playPause'),
+        videoSeenAt: () => seenAt()
       }
     })
   }
@@ -235,6 +238,7 @@ describe('mischief', () => {
   beforeEach(() => {
     allowed = true
     typing = false
+    seenAt = () => 0
     rnd = 0.01
     naughtyCat()
   })
@@ -263,11 +267,95 @@ describe('mischief', () => {
     expect(calls).toContain('restore 3')
   })
 
-  it('pauses the YouTube video it sits in, then plays it again', () => {
-    onLineNearButton({ ...win(4, 0, 0, 0, 1920, 1040), browser: true, youtube: true, tab: 9 })
+  it('goes to the video, pats its middle to pause it, then pats it again to play', () => {
+    const yt: Win = { ...win(4, 0, 0, 0, 1920, 1040), browser: true, youtube: true, tab: 9 }
+    world.setWindows([yt])
+    world.setVideo({ win: 4, rect: { x: 1400, y: 100, width: 480, height: 270 } })
+    // A line below the video for the cat to start from.
+    world.setLines([{ win: 4, kind: 'line', x0: 1450, x1: 1900, y: 420, tab: 9 }], MAIN.bounds)
+    rnd = 0.99
+    dropAt({ x: 1700, y: 300 })
+    rnd = 0.01
     clock.advance(60_000)
     expect(calls.filter((c) => c === 'playPause')).toHaveLength(2)
     expect(calls.some((c) => c.startsWith('minimize'))).toBe(false)
+  })
+
+  it('climbs from the floor, line by line, up to the minimize button and swipes it', () => {
+    world.setWindows([win(3, 0, 0, 0, 1920, 1040)])
+    world.setLines(
+      [890, 740, 590, 440, 290, 160].map((y) => ({
+        win: 3,
+        kind: 'line' as const,
+        x0: 1500,
+        x1: 1900,
+        y
+      })),
+      MAIN.bounds
+    )
+    rnd = 0.99
+    dropAt({ x: 1700, y: 1000 })
+    expect(where().y).toBeCloseTo(FLOOR, 0)
+    rnd = 0.01
+    const heights = new Set<number>()
+    for (let i = 0; i < 120 && !calls.includes('minimize 3'); i++) {
+      clock.advance(1000)
+      heights.add(Math.round(where().y))
+    }
+    expect(calls).toContain('minimize 3')
+    expect([...heights].some((h) => h <= 300)).toBe(true) // it really went up there
+  })
+
+  it('JM can have it all back at once, and then it leaves the windows alone for a while', () => {
+    world.setWindows([win(3, 0, 0, 0, 1920, 1040)])
+    // Lines it can climb, so it can always get back up to the minimize button.
+    world.setLines(
+      [890, 740, 590, 440, 290, 160].map((y) => ({
+        win: 3,
+        kind: 'line' as const,
+        x0: 1500,
+        x1: 1900,
+        y
+      })),
+      MAIN.bounds
+    )
+    rnd = 0.99
+    dropAt({ x: 1700, y: 1000 })
+    rnd = 0.01
+    for (let i = 0; i < 120 && !calls.includes('minimize 3'); i++) clock.advance(1000)
+    expect(calls).toEqual(['minimize 3'])
+    expect(cat.mess()).toEqual({ windows: 1, video: false })
+    expect(cat.bringBackAll()).toBe(1)
+    expect(calls).toEqual(['minimize 3', 'restore 3'])
+    expect(cat.mess()).toEqual({ windows: 0, video: false })
+    // Longer than its usual rest between pranks (8 to 18 minutes): it leaves the window alone.
+    clock.advance(19 * 60_000)
+    expect(calls).toEqual(['minimize 3', 'restore 3'])
+  })
+
+  it('never presses play on a video JM already played again', () => {
+    const yt: Win = { ...win(4, 0, 0, 0, 1920, 1040), browser: true, youtube: true, tab: 9 }
+    world.setWindows([yt])
+    world.setVideo({ win: 4, rect: { x: 1400, y: 100, width: 480, height: 270 } })
+    world.setLines([{ win: 4, kind: 'line', x0: 1450, x1: 1900, y: 420, tab: 9 }], MAIN.bounds)
+    seenAt = () => clock.now() // the video keeps moving: JM pressed play again
+    rnd = 0.99
+    dropAt({ x: 1700, y: 300 })
+    rnd = 0.01
+    clock.advance(60_000)
+    expect(calls.filter((c) => c === 'playPause')).toHaveLength(1)
+  })
+
+  it('leaves a video alone unless it is a real YouTube tab', () => {
+    const ad: Win = { ...win(4, 0, 0, 0, 1920, 1040), browser: true, youtube: false, tab: 9 }
+    world.setWindows([ad])
+    world.setVideo({ win: 4, rect: { x: 1400, y: 100, width: 480, height: 270 } })
+    world.setLines([{ win: 4, kind: 'line', x0: 1450, x1: 1900, y: 420, tab: 9 }], MAIN.bounds)
+    rnd = 0.99
+    dropAt({ x: 1700, y: 300 })
+    rnd = 0.01
+    clock.advance(60_000)
+    expect(calls).not.toContain('playPause')
   })
 
   it('does nothing when JM turned mischief off, or is typing', () => {

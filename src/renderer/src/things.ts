@@ -1,5 +1,5 @@
 import { Container, ImageSource, Rectangle, Sprite, Texture } from 'pixi.js'
-import { BOWL_CELL, ITEM_KINDS, foodCell, type ItemKind } from '../../shared/items'
+import { BOWL_CELL, ITEM_KINDS, WATER_CELL, foodCell, type ItemKind } from '../../shared/items'
 import { positionAt } from '../../shared/motion'
 import type { Bowl, ItemView, PetBundle, Point } from '../../shared/types'
 
@@ -22,7 +22,7 @@ export async function loadThings(bundle: PetBundle): Promise<ThingTextures | nul
   const things = Object.fromEntries(
     ITEM_KINDS.map((k, i) => [k, cut(i * 16, 0, 16, 16)])
   ) as Record<ItemKind, Texture>
-  const bowls = Array.from({ length: 7 }, (_, i) =>
+  const bowls = Array.from({ length: 8 }, (_, i) =>
     cut(i * BOWL_CELL.w, 16, BOWL_CELL.w, BOWL_CELL.h)
   )
   return { things, bowls }
@@ -33,7 +33,10 @@ const TUMBLES: ItemKind[] = ['coffee', 'sock', 'mouse', 'fish']
 
 export class ThingsView {
   private readonly sprites = new Map<number, Sprite>()
+  /** Things that can be picked up, where they are drawn: id → box (this overlay's pixels). */
+  private boxes: { id: number; x0: number; y0: number; x1: number; y1: number }[] = []
   private readonly bowl: Sprite
+  private readonly water: Sprite
 
   constructor(
     private readonly tex: ThingTextures,
@@ -46,6 +49,10 @@ export class ThingsView {
     this.bowl.anchor.set(0.5, 1)
     this.bowl.visible = false
     back.addChildAt(this.bowl, 0)
+    this.water = new Sprite(tex.bowls[WATER_CELL] ?? tex.bowls[0])
+    this.water.anchor.set(0.5, 1)
+    this.water.visible = false
+    back.addChildAt(this.water, 0)
   }
 
   /**
@@ -59,8 +66,14 @@ export class ThingsView {
     scale: number,
     now: number,
     cursor: Point,
-    mouth: { x: number; y: number; flip: number } | null
+    mouth: { x: number; y: number; flip: number } | null,
+    water: Point | null = null
   ): void {
+    this.water.visible = water !== null
+    if (water) {
+      this.water.scale.set(scale)
+      this.water.position.set(water.x - origin.x, water.y - origin.y)
+    }
     this.bowl.visible = bowl !== null
     if (bowl) {
       this.bowl.texture = this.tex.bowls[bowl.full ? foodCell(bowl.food) : 0]
@@ -69,6 +82,7 @@ export class ThingsView {
     }
 
     const seen = new Set<number>()
+    this.boxes = []
     for (const it of items) {
       seen.add(it.id)
       let s = this.sprites.get(it.id)
@@ -89,10 +103,15 @@ export class ThingsView {
         continue
       }
       s.visible = true
-      s.anchor.set(0.5, 1)
-      s.scale.set(scale)
       const p = positionAt(it.motion, now, cursor)
+      // In JM's hand it hangs from the cursor; otherwise its feet are where it rests.
+      const held = it.motion.kind === 'held'
+      s.anchor.set(0.5, held ? 0.3 : 1)
+      s.scale.set(scale)
       s.position.set(p.x - origin.x, p.y - origin.y)
+      const half = 8 * scale
+      const top = held ? s.y - 5 * scale : s.y - 16 * scale
+      this.boxes.push({ id: it.id, x0: s.x - half, y0: top, x1: s.x + half, y1: top + 16 * scale })
       // Tumbling (or rolling) through the air; still once it lands.
       const m = it.motion
       if (m.kind === 'fall' && now < m.t0 + 4000 && p.y < m.floorY - 0.5) {
@@ -109,9 +128,19 @@ export class ThingsView {
       }
   }
 
+  /** The thing under this point (this overlay's pixels), if any, with a little slack. */
+  hit(x: number, y: number): number | null {
+    for (let i = this.boxes.length - 1; i >= 0; i--) {
+      const b = this.boxes[i]
+      if (x >= b.x0 - 3 && x <= b.x1 + 3 && y >= b.y0 - 3 && y <= b.y1 + 3) return b.id
+    }
+    return null
+  }
+
   destroy(): void {
     for (const s of this.sprites.values()) s.destroy()
     this.sprites.clear()
     this.bowl.destroy()
+    this.water.destroy()
   }
 }

@@ -12,6 +12,7 @@ export class MenuWindow {
   private ready = false
   private at: Point = { x: 0, y: 0 }
   private height = 560
+  private protect = false
 
   constructor(
     private readonly preload: string,
@@ -44,6 +45,12 @@ export class MenuWindow {
 
   hide(): void {
     if (this.win && !this.win.isDestroyed()) this.win.hide()
+  }
+
+  /** Left out of screen shares and recordings (JM's presentations switch). */
+  setProtected(on: boolean): void {
+    this.protect = on
+    if (this.win && !this.win.isDestroyed()) this.win.setContentProtection(on)
   }
 
   destroy(): void {
@@ -83,6 +90,7 @@ export class MenuWindow {
       webPreferences: { preload: this.preload, sandbox: false }
     })
     win.setAlwaysOnTop(true, 'pop-up-menu')
+    if (this.protect) win.setContentProtection(true)
     win.on('blur', () => win.hide())
     win.on('page-title-updated', (e) => e.preventDefault())
     win.webContents.once('did-finish-load', () => {

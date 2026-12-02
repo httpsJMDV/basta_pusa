@@ -1,0 +1,35 @@
+# Builds the Windows installer and publishes it as a GitHub Release when a version tag is pushed
+# (git tag v0.2.0 && git push origin v0.2.0). Installed cats find the new version there and
+# update themselves (electron-updater reads latest.yml from the release).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tests
+        run: npx vitest run
+
+      - name: Build
+        run: npm run build
+
+      - name: Installer, published to the release
+        run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -39,6 +39,11 @@ export class AppWindow {
     return this.win !== null && !this.win.isDestroyed()
   }
 
+  /** A picture of the window as it is now (developers: checking how it looks). */
+  async capture(): Promise<Electron.NativeImage | null> {
+    return this.win && !this.win.isDestroyed() ? this.win.webContents.capturePage() : null
+  }
+
   open(title = this.opts.title): void {
     if (this.win && !this.win.isDestroyed()) {
       if (this.win.isMinimized()) this.win.restore()

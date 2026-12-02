@@ -12,7 +12,7 @@ import type {
   Rect,
   Stats
 } from '../../shared/types'
-import { GRAVITY, fallSeconds, positionAt } from '../../shared/motion'
+import { GRAVITY, fallSeconds, positionAt, wallSeconds } from '../../shared/motion'
 import { anchorOf, mouthReach, pixelScale } from '../../shared/pet'
 import { FOODS, FOOD_FILLS, ITEM_USE, type Food, type ItemKind } from '../../shared/items'
 import { AVERAGE, type Temper } from '../../shared/personality'
@@ -48,6 +48,7 @@ export type CatEvent =
   | 'hid' // ended up hidden inside a window
   | 'rode' // rode a window JM moved
   | 'danced'
+  | 'bonked' // tossed into the side of the screen
 
 /** Everything the cat needs from outside, so tests can drive it with a fake clock. */
 export interface CatDeps {
@@ -67,6 +68,8 @@ export interface CatDeps {
   onEvent?(e: CatEvent, detail?: string): void
   /** Its personality from setup (traits, likes, dislikes), as nudges on what it chooses. */
   temper?(): Temper
+  /** Quiet hours are on and it is night: it meows much less. */
+  quiet?(): boolean
   /** Kittens play more, seniors nap more. */
   age?(): Age
   /** Pranks on JM's windows. Never closing one: there is no way to. */
@@ -84,8 +87,14 @@ export interface Mischief {
   minimize(win: number): boolean
   /** Bring back a window it minimized, if it is still down; false otherwise. */
   restore(win: number): boolean
+  /** Is that window still minimized? */
+  isDown(win: number): boolean
   /** The media play/pause key (pauses or plays the video that is playing). */
   playPause(): void
+  /** How naughty (JM's setting): 1 is normal, less is rarer, more is chaos. */
+  rate?(): number
+  /** When a video was last seen moving on screen (ms), to tell if JM already played it again. */
+  videoSeenAt?(): number
 }
 
 /** How age bends the cat's own choices: [walk, run, sleep]. */
@@ -129,6 +138,7 @@ export type CatCommand =
   | 'name'
   | 'praise'
   | 'refuse'
+  | 'water'
 
 type Mode =
   | 'idle'
@@ -150,6 +160,7 @@ type Mode =
   | 'jump'
   | 'climb'
   | 'kick'
+  | 'fidget'
 
 type FallMotion = Extract<Motion, { kind: 'fall' }>
 
@@ -193,7 +204,8 @@ const EFFORT: Record<Mode, Activity> = {
   dance: 'active',
   jump: 'busy',
   climb: 'busy',
-  kick: 'busy'
+  kick: 'busy',
+  fidget: 'rest'
 }
 
 /** Reflex settings. Distances in screen pixels, times in ms. */
@@ -282,6 +294,8 @@ export class Cat {
   private knocked: { win: number; at: number }[] = []
   /** A video it paused, and when it will start it again. */
   private paused: { win: number; at: number } | null = null
+  /** When it last pressed pause on a video. */
+  private pausedAt = 0
   /** Toys and snacks lying about (or falling). */
   private things: Thing[] = []
   /** The one in its mouth. */
@@ -306,6 +320,7 @@ export class Cat {
       drowsy: false,
       cover: [],
       items: [],
+      water: null,
       seq: 0
     }
   }
@@ -339,7 +354,8 @@ export class Cat {
       dance: 'dancing',
       jump: 'jumping',
       climb: 'climbing',
-      kick: 'bunny-kicking a toy mouse'
+      kick: 'bunny-kicking a toy mouse',
+      fidget: 'washing itself and fidgeting'
     }
     if (this.paused) return 'watching the video it paused'
     if (this.mode === 'sleep' && this.bed) return 'sleeping in its bed'
@@ -471,6 +487,7 @@ export class Cat {
       case 'sulk':
         return this.stroke(150)
       case 'idle':
+      case 'fidget':
       case 'rub':
       case 'purr':
         if (now - this.petGainAt > 1500) {
@@ -511,6 +528,7 @@ export class Cat {
         this.after(2000, () => this.idle()) // keeps purring while the stroking goes on
         return
       case 'idle':
+      case 'fidget':
       case 'walk':
       case 'rub':
         if (this.state.laser || this.strokeMeter < TUNING.strokeToPurr) return
@@ -529,7 +547,11 @@ export class Cat {
     const now = this.d.now()
     if (this.state.laser && now >= this.laserUntil) return this.stopLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
-    if (['crouch', 'yawn', 'stretch', 'roll', 'dance', 'jump', 'climb', 'kick'].includes(this.mode))
+    if (
+      ['crouch', 'yawn', 'stretch', 'roll', 'dance', 'jump', 'climb', 'kick', 'fidget'].includes(
+        this.mode
+      )
+    )
       return
     if (this.inside) return // hidden in a window: it cannot see the cursor
 
@@ -540,6 +562,7 @@ export class Cat {
     const up = here.y - c.p.y // how high above the cat's feet the cursor is
 
     if (this.state.laser) return this.chase(c, sameScreen, dx, up)
+    if (this.heldThing) return this.chaseToy(c, sameScreen, dx, up)
 
     if (this.mode === 'rub') {
       const gone = Math.abs(dx) > TUNING.rubRangeX * 1.4 || up > TUNING.rubRangeUp * 1.4
@@ -586,9 +609,22 @@ export class Cat {
     if (c === 'laser') return this.toggleLaser()
     if (this.mode === 'held' || this.mode === 'fall' || this.mode === 'pounce') return
     if (this.mode === 'crouch' || this.mode === 'jump' || this.mode === 'climb') return
+    // Worn out: it will not run about, dance or roll; it yawns and lies down instead.
+    const energetic: CatCommand[] = ['walk', 'dance', 'roll', 'come']
+    if (energetic.includes(c) && this.getStats().energy < 12) return this.tooTired()
+    // The same trick over and over: after three in a minute, it has had enough.
+    if (c === 'roll' || c === 'dance') {
+      const now = this.d.now()
+      this.tricksAt = this.tricksAt.filter((t) => now - t < 60_000)
+      if (this.tricksAt.length >= 3) return this.refuse()
+      this.tricksAt.push(now)
+      this.affect({ energy: c === 'dance' ? -3 : -2 })
+    }
     switch (c) {
       case 'feed':
         return this.feed()
+      case 'water':
+        return this.putWater(true)
       case 'treat':
         return this.treat()
       case 'sit':
@@ -598,7 +634,7 @@ export class Cat {
       case 'sleep':
         return this.sleep()
       case 'roll':
-        this.trick('roll', 2600)
+        this.rollOver()
         return this.chirp('caught')
       case 'dance':
         this.d.onEvent?.('danced')
@@ -632,6 +668,36 @@ export class Cat {
     // Not too much clutter: the oldest goes.
     while (this.things.length > MAX_THINGS) this.things.shift()
     this.dropThing(thing, at, 0, 0)
+  }
+
+  /** JM picks up a toy or snack lying about. False when there is no such thing. */
+  grabThing(id: number): boolean {
+    const t = this.things.find((x) => x.id === id && x.motion.kind !== 'held')
+    if (!t || this.state.hidden) return false
+    t.motion = { kind: 'held' }
+    this.heldThing = t
+    this.set(this.state.anim, this.state.motion)
+    return true
+  }
+
+  /** JM lets go of it: it falls (or flies, if it was thrown) from the cursor. */
+  releaseThing(velocity: Point): void {
+    const t = this.heldThing
+    if (!t) return
+    this.heldThing = null
+    this.dropThing(
+      t,
+      this.d.cursor(),
+      clamp(velocity.x * 0.6, -1000, 1000),
+      clamp(velocity.y * 0.6, -1100, 700)
+    )
+  }
+
+  /** True once after it snatched the toy out of JM's hand. */
+  takeSnatch(): boolean {
+    const was = this.snatched
+    this.snatched = false
+    return was
   }
 
   /** Feed it something in particular (the menu), rather than whatever is in the cupboard. */
@@ -720,6 +786,7 @@ export class Cat {
         ? this.sleep()
         : this.idle(this.rand(20_000, 60_000) * this.tp.hide)
     if (this.mindAsleep) return this.goToBed()
+    if (this.pursueGoal()) return
     if (this.tryMischief()) return
     if (this.tryThings()) return
     const step = this.plan.shift()
@@ -733,17 +800,28 @@ export class Cat {
     const tp = this.tp
     // Drowsy (AI quota running low): slower, sleepier, yawning.
     const [runDrowsy, sleepDrowsy] = this.drowsy ? [0.3, 2.5] : [1, 1]
+    // Night: sleepier and slower; but now and then, the 3 a.m. zoomies.
+    const hour = new Date(this.d.now()).getHours()
+    const night = hour >= 23 || hour < 6
+    const zoomies = hour >= 2 && hour < 4 ? 4 : 1
+    const [awake, sleepy] = night ? [0.6, 2.5] : [1, 1]
+    // A hot PC is a warm laptop: a fine place for a loaf.
+    const warm = this.pcWarm ? 3 : 1
     const choice = this.pick<'walk' | 'run' | 'sit' | 'sleep' | 'follow' | 'sulk' | 'beg' | 'yawn'>(
       [
-        ['walk', lean(['bored', 'curious'], 3) * walkAge * tp.explore],
-        ['run', lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge * runDrowsy * tp.play],
+        ['walk', lean(['bored', 'curious'], 3) * walkAge * tp.explore * awake],
+        [
+          'run',
+          lean(['playful'], s.energy > 60 ? 0.6 : 0.2) * runAge * runDrowsy * tp.play * zoomies
+        ],
         ['sit', lean(['content'], 1.5)],
         [
           'sleep',
           lean(['sleepy'], s.energy < 25 ? 6 : s.energy < 50 ? 0.8 : 0.1) *
             sleepAge *
             sleepDrowsy *
-            tp.sleep
+            tp.sleep *
+            sleepy
         ],
         [
           'follow',
@@ -775,8 +853,127 @@ export class Cat {
       case 'yawn':
         return this.yawn()
       default:
-        return this.idle()
+        // Sitting about, it often washes, scratches, kneads or loafs (always, on a warm PC).
+        return this.d.random() < 0.45 * warm ? this.fidget() : this.idle()
     }
+  }
+
+  // ---------- fidgets: the small things a sitting cat does ----------
+
+  /** Grooming, scratching, kneading or a loaf, for a while, then back to deciding. */
+  private fidget(): void {
+    const p = this.position()
+    const s = this.getStats()
+    const anim = this.pick<AnimName>([
+      ['groom', 3],
+      ['scratch', 1.2],
+      ['knead', s.affection > 55 ? 1.6 : 0.4],
+      ['loaf', (this.pcWarm ? 4 : 1) * this.tp.sleep * (this.drowsy ? 2 : 1)]
+    ])
+    const ms: Partial<Record<AnimName, [number, number]>> = {
+      groom: [2400, 4200],
+      scratch: [1300, 2200],
+      knead: [2600, 4500],
+      loaf: [15_000, 40_000]
+    }
+    this.enter('fidget')
+    this.set(anim, { kind: 'still', x: p.x, y: p.y })
+    if (anim === 'knead' || (anim === 'loaf' && this.pcWarm)) this.chirp('petted')
+    this.after(this.rand(...(ms[anim] ?? [2000, 3000])), () => this.idle(this.rand(1500, 4000)))
+  }
+
+  /** Too worn out for that: a yawn and a lie-down. */
+  private tooTired(): void {
+    this.say('mrrh... zzz')
+    this.yawn()
+    this.after(1800, () => this.sleep(this.rand(30_000, 90_000)))
+  }
+
+  // ---------- reminders (JM picked "reminders to rest and sleep") ----------
+
+  /**
+   * Time for JM to rest ('break') or, very late, to go to bed ('sleep'): it comes over, sits
+   * with a bubble about it and meows now and then, until JM takes the hint (or a few minutes
+   * pass).
+   */
+  remind(kind: 'break' | 'sleep'): void {
+    if (this.state.hidden || this.mode === 'held' || this.mode === 'sleep') return
+    this.reminder = { kind, until: this.d.now() + 4 * 60_000 }
+    this.comeHere()
+    this.say(kind === 'sleep' ? 'mrrrow...' : 'mrrp! mew!')
+  }
+
+  /**
+   * JM wants it all back now (the menu): every window it knocked down comes back up, and a
+   * video it paused plays again. It then leaves JM's windows alone for a while. Returns how
+   * many things it put back.
+   */
+  bringBackAll(): number {
+    const m = this.d.mischief
+    if (!m) return 0
+    let n = 0
+    for (const k of this.knocked) if (m.isDown(k.win) && m.restore(k.win)) n++
+    this.knocked = []
+    if (this.paused) {
+      if (!this.jmPlayedIt()) {
+        m.playPause()
+        n++
+      }
+      this.paused = null
+    }
+    this.goal = null // and no trip to knock something else over
+    this.mischiefReadyAt = Math.max(this.mischiefReadyAt, this.d.now() + 20 * 60_000)
+    if (n > 0) this.say('mrrp...')
+    return n
+  }
+
+  /**
+   * The video it paused was seen moving again since (allowing for the screen looks still
+   * catching the last frames before the pause): JM played it again, so no pressing play.
+   */
+  private jmPlayedIt(): boolean {
+    return (this.d.mischief?.videoSeenAt?.() ?? 0) > this.pausedAt + 6000
+  }
+
+  /** What it has knocked over and not put back yet (for the menu). */
+  mess(): { windows: number; video: boolean } {
+    const m = this.d.mischief
+    return {
+      windows: m ? this.knocked.filter((k) => m.isDown(k.win)).length : 0,
+      video: this.paused !== null
+    }
+  }
+
+  /**
+   * Hello: the first time JM is on in the morning ('morning'), JM back after a while away
+   * ('back'), or a party day ('party': JM's birthday, or the day it moved in, years on).
+   */
+  greet(kind: 'morning' | 'back' | 'party'): void {
+    if (this.state.hidden || this.state.laser || this.goal || this.reminder) return
+    const busy: Mode[] = ['held', 'fall', 'pounce', 'crouch', 'jump', 'climb', 'eat', 'kick']
+    if (busy.includes(this.mode)) return
+    // Back from a short break: a sleeping cat sleeps on. In the morning, or a party, it gets up.
+    if (kind === 'back' && this.mode === 'sleep') return
+    this.affect({ affection: 1 })
+    if (kind === 'party') {
+      this.d.onEvent?.('danced')
+      this.trick('dance', 4200)
+      return this.say('mrrrp! ♪ ✨')
+    }
+    this.comeHere()
+    this.say(kind === 'morning' ? 'mrrrow~ mrrp!' : 'brrp!')
+  }
+
+  /** JM stepped away (or went to bed): the reminder worked. */
+  stopReminding(): void {
+    if (!this.reminder) return
+    this.reminder = null
+    this.set(this.state.anim, this.state.motion)
+  }
+
+  /** The PC is working hard (a game, a build): somewhere warm to lie on. */
+  setPcWarm(warm: boolean): void {
+    this.pcWarm = warm
   }
 
   /** One step of the soul's plan, done with the body's own moves. */
@@ -824,7 +1021,7 @@ export class Cat {
   private chirp(moment: Moment, always = false): void {
     const c = this.d.chatty?.() ?? CHATTY.medium
     const now = this.d.now()
-    const chance = c.chance * this.tp.chatty
+    const chance = c.chance * this.tp.chatty * (this.d.quiet?.() ? 0.25 : 1)
     if (!always && (now - this.lastSayAt < c.gapMs || this.d.random() > chance)) return
     this.say(meowFor(moment, this.d.random))
   }
@@ -909,6 +1106,23 @@ export class Cat {
       const [min, max] = this.d.world.walkRange(target, half)
       const tx = clamp(c.x - Math.sign(c.x - x) * 40, min, max)
       return this.walkIn(target, x, tx, Math.abs(tx - x) > 400)
+    }
+    // JM is up high, just above something it can get onto: up it goes.
+    const g0 = this.groundAt(p)
+    const up = g0
+      ? this.d.world
+          .openLedges(this.half() * 2.4)
+          .filter((l) => c.x >= l.x0 && c.x <= l.x1 && l.y >= c.y - 30 && l.y <= c.y + 200)
+          .filter((l) => l.y < g0.y - 30)
+          .sort((a, b) => b.y - a.y)[0]
+      : undefined
+    if (up && g0) {
+      const rise = g0.y - up.y
+      if (rise <= TUNING.grabUp) return this.jumpTo(up)
+      const wall = this.d.world
+        .walls()
+        .find((w) => w.y0 <= up.y + 14 && w.y1 >= g0.y - 14 && w.x >= up.x0 && w.x <= up.x1)
+      if (wall && rise <= TUNING.climbUp) return this.climbUp(up, wall.x)
     }
     const gap = Math.sign(c.x - p.x) * 40
     this.walkTo(c.x - gap, Math.abs(c.x - p.x) > 400)
@@ -1174,6 +1388,17 @@ export class Cat {
       maxX
     }
     t.motion = motion
+    // Thrown hard at the side of the screen: it hits it and comes back off it.
+    const wall = wallSeconds(motion, 80)
+    if (wall < Infinity) {
+      this.set(this.state.anim, this.state.motion)
+      this.d.setTimer(() => {
+        if (!this.things.includes(t) || t.motion !== motion) return
+        const at = positionAt(motion, motion.t0 + wall * 1000, this.d.cursor())
+        this.dropThing(t, at, -vx * (BOUNCE[t.kind] ?? 0.35), vy + GRAVITY * wall)
+      }, wall * 1000)
+      return
+    }
     const drop = land.y - start.y
     const air = fallSeconds(motion)
     const hit = vy + GRAVITY * air // how fast it comes down
@@ -1337,8 +1562,13 @@ export class Cat {
     this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
     this.after(this.rand(3000, 4500), () => {
       this.things = this.things.filter((x) => x !== t)
-      this.affect({ hunger: -40, affection: 3 })
-      this.d.onEvent?.('ate_snack', t.kind)
+      if (t.kind === 'treat') {
+        this.affect({ hunger: -15, affection: 4 })
+        this.d.onEvent?.('treat')
+      } else {
+        this.affect({ hunger: -40, affection: 3 })
+        this.d.onEvent?.('ate_snack', t.kind)
+      }
       this.purr(1500, at)
       this.chirp('fed', true)
     })
@@ -1409,6 +1639,29 @@ export class Cat {
   }
 
   private gifting = false
+  /**
+   * Somewhere it has set out for, to do a bit of mischief there: the minimize button of a window
+   * (up at the top), or a video (to pat its middle). It works its way there ledge by ledge.
+   */
+  private goal: {
+    kind: 'minimize' | 'video'
+    win: number
+    until: number
+    /** Playing a video it paused (rather than pausing it). */
+    resume?: boolean
+  } | null = null
+  /** A toy JM is holding (dangling it for the cat). */
+  private heldThing: Thing | null = null
+  /** The pounce under way is at a toy in JM's hand. */
+  private toyChase = false
+  /** It just snatched the toy out of JM's hand (main stops JM's drag). */
+  private snatched = false
+  private tricksAt: number[] = []
+  private treatsAt: number[] = []
+  private pcWarm = false
+  private reminder: { kind: 'break' | 'sleep'; until: number } | null = null
+  private water: Point | null = null
+  private waterTimer: unknown = null
   private rodeAt = -Infinity
 
   /** Put down what it carries (at JM's feet, if it was a present). True when it did. */
@@ -1506,59 +1759,188 @@ export class Cat {
     if (!m || this.inside || this.state.laser || !m.allowed()) return false
     const now = this.d.now()
 
-    // Putting things back first: a paused video, then a knocked-down window.
+    // Putting things back first: a paused video (pat it again), then a knocked-down window.
     if (this.paused && now >= this.paused.at) {
+      const win = this.paused.win
       this.paused = null
+      if (this.jmPlayedIt()) return false // JM already played it again
+      if (this.d.world.video(win)) {
+        this.goal = { kind: 'video', win, until: now + 60_000, resume: true }
+        if (this.pursueGoal()) return true
+      }
+      // No way back to the video: it never leaves JM's video paused, so a paw from here.
+      this.goal = null
       this.pawTap(() => m.playPause())
       return true
     }
     const due = this.knocked.find((k) => now >= k.at)
     if (due) {
       this.knocked = this.knocked.filter((k) => k !== due)
-      if (m.restore(due.win)) {
-        this.pawTap(() => this.say('mrrp!'))
+      if (m.isDown(due.win)) {
+        this.fetchBack(due.win)
         return true
       }
     }
 
-    if (now < this.mischiefReadyAt || this.d.random() > TUNING.mischiefChance * this.tp.mischief)
+    const rate = Math.max(0.05, m.rate?.() ?? 1)
+    if (
+      now < this.mischiefReadyAt ||
+      this.d.random() > TUNING.mischiefChance * this.tp.mischief * rate
+    )
       return false
     const naughty = ['bored', 'grumpy', 'sulky', 'playful', 'clingy'].includes(this.mood())
     if (!naughty && m.idleSeconds() < 30) return false
+    // The window it is in (or, on the floor, the one in front).
     const on = this.onLedge
-    const w = on && this.d.world.win(on.win)
+    const w = on ? this.d.world.win(on.win) : this.d.world.windows()[0]
     if (!w || w.busy) return false
+    // Not while JM is typing or busy with the mouse: when JM is reading or watching, so JM sees.
+    if (m.typing() || m.idleSeconds() < 4) return false
+    this.mischiefReadyAt = now + this.rand(...TUNING.mischiefCooldown) / rate
+    // A video playing: go and pat it. Otherwise: off to the minimize button.
+    // Only a real YouTube tab: the media key pauses whatever is playing (Spotify too), so an
+    // animated ad must never count as "the video".
+    const video = w.youtube ? this.d.world.video(w.id) : null
+    this.goal = { kind: video ? 'video' : 'minimize', win: w.id, until: now + 90_000 }
+    return this.pursueGoal()
+  }
 
-    if (w.youtube && on.kind === 'line') {
-      this.mischiefReadyAt = now + this.rand(...TUNING.mischiefCooldown)
-      this.pawTap(() => {
-        m.playPause()
-        this.paused = { win: w.id, at: this.d.now() + this.rand(...TUNING.resumeAfter) }
-        this.d.onEvent?.('paused_video')
-      })
+  /**
+   * One step of a trip: in reach, stand under the spot and swipe at it; otherwise, the ledge
+   * (jumped or climbed to) that brings it closest. Gives up if there is no way, or it takes
+   * too long. True when it did something.
+   */
+  private pursueGoal(): boolean {
+    const goal = this.goal
+    const m = this.d.mischief
+    if (!goal || !m) return false
+    const w = this.d.world.win(goal.win)
+    const g = this.groundAt()
+    if (!w || !g || this.inside || this.d.now() > goal.until || !m.allowed()) {
+      this.goal = null
+      return false
+    }
+    const spot = this.goalSpot(goal.kind, w)
+    if (!spot) {
+      this.goal = null
+      return false
+    }
+    // In reach: under it, and swipe.
+    const rise = g.y - spot.y
+    const standX = clamp(spot.x, g.min, g.max)
+    if (rise >= 40 && rise <= TUNING.jumpUp + 60 && Math.abs(standX - spot.x) <= 160) {
+      this.goal = null
+      this.walkTo(standX, false, (at) =>
+        this.swipeAt(spot, at, () => this.goalDone(goal.kind, w.id, goal.resume === true))
+      )
       return true
     }
-
-    // Never mid-sentence, and a window filling the screen only while JM is away from it.
-    if (m.typing() || (w.full && m.idleSeconds() < 30)) return false
-    const button = {
-      x: w.rect.x + w.rect.width - TUNING.minimizeFromRight,
-      y: w.rect.y + TUNING.minimizeFromTop
+    // Otherwise, one step closer.
+    const step = this.stepToward(spot, g)
+    if (!step) {
+      this.goal = null
+      return false
     }
-    const g = this.groundAt()
-    if (!g) return false
-    const rise = g.y - button.y
-    const standX = clamp(button.x, g.min, g.max)
-    if (rise < 40 || rise > TUNING.jumpUp + 60 || Math.abs(standX - button.x) > 160) return false
-    this.mischiefReadyAt = now + this.rand(...TUNING.mischiefCooldown)
-    this.walkTo(standX, false, (at) =>
-      this.swipeAt(button, at, () => {
-        if (!m.minimize(w.id)) return
-        this.knocked.push({ win: w.id, at: this.d.now() + this.rand(...TUNING.restoreAfter) })
-        this.d.onEvent?.('knocked_window')
-      })
-    )
+    step()
     return true
+  }
+
+  /** Where it swipes: the minimize button, or the middle of the video (as high as it reaches). */
+  private goalSpot(kind: 'minimize' | 'video', w: { id: number; rect: Rect }): Point | null {
+    if (kind === 'minimize')
+      return {
+        x: w.rect.x + w.rect.width - TUNING.minimizeFromRight,
+        y: w.rect.y + TUNING.minimizeFromTop
+      }
+    const v = this.d.world.video(w.id)
+    if (!v) return null
+    const bottom = v.rect.y + v.rect.height
+    // Any spot on a video toggles it; aim at the middle, or as high as a jump from the bottom.
+    return {
+      x: v.rect.x + v.rect.width / 2,
+      y: Math.max(v.rect.y + v.rect.height / 2, bottom - TUNING.jumpUp)
+    }
+  }
+
+  private goalDone(kind: 'minimize' | 'video', win: number, resume: boolean): void {
+    const m = this.d.mischief
+    if (!m) return
+    if (kind === 'video') {
+      if (resume && this.jmPlayedIt()) return // JM already played it again
+      m.playPause()
+      // Paused it: it will come back and play it again in a little while.
+      if (!resume) {
+        this.paused = { win, at: this.d.now() + this.rand(...TUNING.resumeAfter) }
+        this.pausedAt = this.d.now()
+        this.d.onEvent?.('paused_video')
+      }
+      return
+    }
+    if (!m.minimize(win)) return
+    this.knocked.push({ win, at: this.d.now() + this.rand(...TUNING.restoreAfter) })
+    this.d.onEvent?.('knocked_window')
+  }
+
+  /** The reachable ledge (by a jump, or a climb up a wall) that brings it closest to `spot`. */
+  private stepToward(spot: Point, g: Ground): (() => void) | null {
+    const half = this.half()
+    const far = (l: { x0: number; x1: number; y: number }): number => {
+      const x = clamp(spot.x, l.x0, l.x1)
+      // Best is just below the spot, near it sideways; above it is no good.
+      const below = l.y - spot.y
+      return Math.abs(x - spot.x) * 0.6 + (below < 40 ? 400 : below)
+    }
+    const here = far({ x0: g.min, x1: g.max, y: g.y })
+    let best: { go: () => void; d: number } | null = null
+    for (const l of this.d.world.openLedges(half * 2.4)) {
+      if (sameLedge(l, g.ledge)) continue
+      const d = far(l)
+      if (d > here - 20 || (best && d >= best.d)) continue
+      const lg = ledgeGround(l, half)
+      const across = Math.max(0, lg.min - g.max, g.min - lg.max)
+      const rise = g.y - l.y
+      if (rise > 30 && rise <= TUNING.grabUp && across <= TUNING.jumpAcross) {
+        best = { go: () => this.jumpTo(l), d }
+        continue
+      }
+      if (rise > TUNING.jumpUp && rise <= TUNING.climbUp) {
+        const wall = this.d.world
+          .walls()
+          .find(
+            (w) =>
+              w.y0 <= l.y + 14 &&
+              w.y1 >= g.y - 14 &&
+              w.x >= Math.max(l.x0, g.min) - 4 &&
+              w.x <= Math.min(l.x1, g.max) + 4
+          )
+        if (wall) best = { go: () => this.climbUp(l, wall.x), d }
+      }
+      // A ledge lower down that is closer: hop off towards it.
+      if (rise < -30 && g.ledge) best = { go: () => this.hopDown(l.x0 > g.max ? 1 : -1), d }
+    }
+    return best?.go ?? null
+  }
+
+  /**
+   * Bringing back a window it knocked down: down to the taskbar (where minimized windows
+   * live), a paw on it, and up the window comes.
+   */
+  private fetchBack(win: number): void {
+    const m = this.d.mischief
+    const p = this.position()
+    const s = this.d.world.screenAt(p)
+    const g = this.groundAt(p)
+    const middle = s.workArea.x + s.workArea.width / 2
+    if (g?.ledge) return this.hopDown(middle >= p.x ? 1 : -1, () => this.fetchBack(win))
+    const x = middle + this.rand(-160, 160)
+    this.walkTo(x, Math.abs(x - p.x) > 400, (at) => {
+      this.enter('crouch')
+      this.set('crouch', { kind: 'still', x: at.x, y: at.y }, this.state.facing)
+      this.after(this.rand(500, 800), () => {
+        if (m?.restore(win)) this.say('mrrp!')
+        this.idle(this.rand(2500, 4000), at)
+      })
+    })
   }
 
   /** Crouch, jump straight up so its paws reach `target`, swipe (`done`), and land. */
@@ -1602,6 +1984,35 @@ export class Cat {
   }
 
   // ---------- tricks and answers ----------
+
+  /** Rolls over sideways a little; at the end of a ledge, over the edge it goes. */
+  private rollOver(): void {
+    const p = this.position()
+    const g = this.groundAt(p)
+    if (!g) return this.fallFrom(p, 0, 0)
+    const dir = this.state.facing
+    const want = p.x + dir * 30
+    const edge = dir > 0 ? g.max : g.min
+    const past = g.ledge !== null && (dir > 0 ? want > edge + 6 : want < edge - 6)
+    const to = clamp(want, g.min, g.max)
+    const ms = 2600
+    const now = this.d.now()
+    this.enter('roll')
+    this.set(
+      'roll',
+      { kind: 'line', x: p.x, y: p.y, vx: ((to - p.x) / ms) * 1000, t0: now, t1: now + ms },
+      dir
+    )
+    this.after(ms, () => {
+      const at = this.position()
+      // Rolled too far: off the edge, tumbling.
+      if (past && g.ledge) {
+        const lip = dir > 0 ? g.ledge.x1 : g.ledge.x0 // the real edge, past where it can stand
+        return this.fallFrom({ x: lip + dir * 2, y: at.y }, dir * 120, -40)
+      }
+      this.idle(undefined, at)
+    })
+  }
 
   /** A trick on the spot (roll over, dance), then back to sitting. */
   private trick(anim: 'roll' | 'dance', ms: number): void {
@@ -1721,7 +2132,8 @@ export class Cat {
     const vy = -Math.sqrt(2 * GRAVITY * height)
     const air = (2 * -vy) / GRAVITY
     const vx = (tx - p.x) / air
-    const [lo, hi] = this.state.laser ? TUNING.laserPounceCooldown : TUNING.pounceCooldown
+    const quick = this.state.laser || this.heldThing !== null
+    const [lo, hi] = quick ? TUNING.laserPounceCooldown : TUNING.pounceCooldown
     this.pounceReadyAt = now + this.rand(lo, hi)
     const motion: FallMotion = {
       kind: 'fall',
@@ -1744,6 +2156,10 @@ export class Cat {
     const c = this.cursorInfo.p
     const s = this.d.world.screenAt(at)
     const caught = Math.abs(c.x - at.x) < 80 && at.y - c.y < this.bodyHeight(s) * 2.5
+    if (this.toyChase) {
+      this.toyChase = false
+      if (caught && this.heldThing) return this.snatch(at)
+    }
     if (caught) {
       this.affect({ affection: 1 })
       this.d.onEvent?.('caught')
@@ -1799,8 +2215,56 @@ export class Cat {
     const s = this.d.world.screenAt({ x: bowl.x, y: bowl.y - 1 })
     const side: 1 | -1 = bowl.x >= p.x ? 1 : -1
     const spot = bowl.x - side * mouthReach(this.d.pet) * this.scale(s)
-    if (Math.abs(spot - p.x) < 4) return this.eat(side, { x: p.x, y: bowl.y })
-    this.walkTo(spot, false, (at) => this.eat(side, at))
+    const full = this.getStats().hunger < 12 && this.tp.food < 1.5
+    const then = (at: Point): void => (full ? this.sniffAndLeave(side, at) : this.eat(side, at))
+    if (Math.abs(spot - p.x) < 4) return then({ x: p.x, y: bowl.y })
+    this.walkTo(spot, false, then)
+  }
+
+  /** Not hungry: a sniff at the bowl, and off it goes. */
+  private sniffAndLeave(side: 1 | -1, at: Point): void {
+    this.enter('eat')
+    this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
+    this.after(800, () => {
+      this.say('mrrh.')
+      this.wander(false)
+    })
+  }
+
+  // ---------- water ----------
+
+  /** A bowl of water beside it (next to the food bowl, if there is one). */
+  private putWater(drinkNow: boolean): void {
+    const p = this.position()
+    const s = this.d.world.screenAt(p)
+    const g = this.groundAt(p) ?? this.d.world.floorGround(s, this.halfWidth(s))
+    const gap = this.halfWidth(s) * 2.4
+    const near = this.bowl ?? p
+    let x = near.x - this.state.facing * gap
+    if (x < g.min || x > g.max) x = near.x + this.state.facing * gap
+    this.water = { x: clamp(x, g.min, g.max), y: g.y }
+    if (this.waterTimer !== null) this.d.clearTimer(this.waterTimer)
+    this.waterTimer = this.d.setTimer(() => {
+      this.water = null
+      this.waterTimer = null
+      this.set(this.state.anim, this.state.motion)
+    }, 5 * 60_000)
+    if (drinkNow) this.goDrink()
+    else this.set(this.state.anim, this.state.motion)
+  }
+
+  private goDrink(): void {
+    const w = this.water
+    const p = this.position()
+    if (!w || Math.abs(w.y - p.y) > 3) return this.idle()
+    const s = this.d.world.screenAt(p)
+    const side: 1 | -1 = w.x >= p.x ? 1 : -1
+    const spot = w.x - side * mouthReach(this.d.pet) * this.scale(s)
+    this.walkTo(spot, false, (at) => {
+      this.enter('eat')
+      this.set('eat', { kind: 'still', x: at.x, y: at.y }, side)
+      this.after(this.rand(2000, 3500), () => this.idle(this.rand(2000, 4000), at))
+    })
   }
 
   private eat(side: 1 | -1, at: Point): void {
@@ -1811,16 +2275,45 @@ export class Cat {
       this.affect({ hunger: -FOOD_FILLS[food], affection: 6 })
       this.d.onEvent?.('fed', food)
       if (this.bowl) this.setBowl({ ...this.bowl, full: false }, 15_000)
-      this.purr(2000, at)
       this.chirp('fed', true)
+      if (this.d.random() < 0.6) {
+        if (!this.water) this.putWater(false)
+        return this.goDrink()
+      }
+      this.purr(2000, at)
     })
   }
 
   private treat(): void {
-    this.affect({ hunger: -15, affection: 4 })
-    this.d.onEvent?.('treat')
-    this.purr(2500)
-    this.chirp('fed', true)
+    const now = this.d.now()
+    this.treatsAt = this.treatsAt.filter((t) => now - t < 10 * 60_000)
+    if (this.treatsAt.length >= 4) {
+      // Spoiled already: a sniff, and it turns away.
+      this.say('mrrh.')
+      return this.refuse()
+    }
+    this.treatsAt.push(now)
+    const p = this.position()
+    const t: Thing = {
+      id: this.nextThingId++,
+      kind: 'treat',
+      motion: { kind: 'still', x: p.x, y: p.y }
+    }
+    this.things.push(t)
+    const s = this.d.world.screenAt(p)
+    const drop = { x: p.x + this.state.facing * this.halfWidth(s) * 1.6, y: p.y - 140 }
+    this.dropThing(t, drop, 0, 0)
+    this.chirp('begging', true)
+    // It goes for it once it lands.
+    this.d.setTimer(() => {
+      if (!this.things.includes(t) || t.motion.kind !== 'still') return
+      const at = this.thingAt(t)
+      const here = this.position()
+      const side: 1 | -1 = at.x >= here.x ? 1 : -1
+      const reach = this.halfWidth(s) * 0.8
+      if (Math.abs(at.y - here.y) > 3) return // it landed somewhere else; it will find it later
+      this.walkTo(at.x - side * reach, false, (to) => this.eatThing(t, side, to))
+    }, 900)
   }
 
   private setBowl(bowl: Bowl | null, removeAfterMs?: number): void {
@@ -1856,6 +2349,39 @@ export class Cat {
     const busy = ['held', 'fall', 'pounce', 'crouch', 'sleep'].includes(this.mode)
     if (busy) this.set(this.state.anim, this.state.motion)
     else this.idle()
+  }
+
+  /** A toy dangled in JM's hand: under it, crouch, and leap to snatch it. */
+  private chaseToy(c: CursorInfo, sameScreen: boolean, dx: number, up: number): void {
+    if (this.mode === 'sleep' || this.mode === 'eat' || this.mode === 'kick') return
+    if (!sameScreen) {
+      if (this.mode !== 'walk' && this.mode !== 'run') this.comeHere()
+      return
+    }
+    const now = this.d.now()
+    if (Math.abs(dx) < 150 && up > -20 && up < 230 && now >= this.pounceReadyAt) {
+      this.toyChase = true
+      return this.crouch(c.p)
+    }
+    if (Math.abs(dx) > 60) return this.chaseX(c.p.x - Math.sign(dx) * 30, Math.abs(dx) > 250)
+    if (this.mode !== 'idle') this.idle(undefined)
+    else this.watch(c, dx)
+  }
+
+  /** Got it: the toy is out of JM's hand and its own now. */
+  private snatch(at: Point): void {
+    const t = this.heldThing
+    if (!t) return
+    this.heldThing = null
+    this.snatched = true
+    const side: 1 | -1 = this.state.facing
+    t.motion = { kind: 'still', x: at.x + side * 10, y: at.y }
+    this.affect({ affection: 1.5 })
+    this.d.onEvent?.('caught')
+    this.d.onEvent?.('played', t.kind)
+    this.say('brrp!')
+    if (t.kind === 'mouse') return this.wrestle(t, side, at)
+    this.pickUp(t, side, at)
   }
 
   /** Laser play: run after the cursor and pounce on it whenever it is close. */
@@ -1913,6 +2439,14 @@ export class Cat {
     const facing = vx > 30 ? 1 : vx < -30 ? -1 : this.state.facing
     this.enter('fall')
     this.set(anim, motion, facing)
+    // Tossed at the side of the screen: it hits the edge and bounces back off it.
+    const wall = wallSeconds(motion, 120)
+    if (wall < Infinity)
+      return this.after(wall * 1000, () => {
+        const at = positionAt(motion, motion.t0 + wall * 1000, this.d.cursor())
+        this.d.onEvent?.('bonked')
+        this.fallFrom(at, -vx * 0.45, vy + GRAVITY * wall, then, bouncy, 'fall')
+      })
     const landed = positionAt(motion, Infinity, this.d.cursor())
     const air = fallSeconds(motion)
     const hit = vy + GRAVITY * air // how fast it comes down
@@ -1943,6 +2477,11 @@ export class Cat {
   /** What it stands on at `p` (default: where it is now), or null in the air. */
   private groundAt(p: Point = this.position()): Ground | null {
     return this.d.world.groundAt(p, this.halfWidth(this.d.world.screenAt(p)))
+  }
+
+  private reminderNow(): 'break' | 'sleep' | null {
+    if (this.reminder && this.d.now() > this.reminder.until) this.reminder = null
+    return this.reminder?.kind ?? null
   }
 
   /** Its personality's nudges (an average cat when there is no profile). */
@@ -2022,7 +2561,8 @@ export class Cat {
       motion,
       facing,
       hidden: this.state.hidden,
-      need: hungry ? 'food' : null,
+      need: this.reminderNow() ?? (hungry ? 'food' : null),
+      water: this.water ? { ...this.water } : null,
       bowl: this.bowl ? { ...this.bowl } : null,
       laser: this.state.laser,
       say: talking ? { ...talking } : null,

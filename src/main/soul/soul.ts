@@ -427,6 +427,8 @@ export class Soul {
         return 'I danced'
       case 'rode':
         return `I rode a window while ${n} moved it`
+      case 'bonked':
+        return `${n} threw me into the side of the screen`
     }
   }
 }

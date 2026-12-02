@@ -10,6 +10,7 @@ const HEIGHT = 160
  */
 export class TalkBar {
   private win: BrowserWindow | null = null
+  private protect = false
   private ready = false
   private waiting: TalkOpen | null = null
   private mode: TalkOpen['mode'] | null = null
@@ -74,6 +75,12 @@ export class TalkBar {
     this.listening = false
   }
 
+  /** Left out of screen shares and recordings (JM's presentations switch). */
+  setProtected(on: boolean): void {
+    this.protect = on
+    if (this.win && !this.win.isDestroyed()) this.win.setContentProtection(on)
+  }
+
   hide(): void {
     this.cancelHide()
     this.listening = false
@@ -118,6 +125,7 @@ export class TalkBar {
       webPreferences: { preload: this.preload, sandbox: false, backgroundThrottling: false }
     })
     win.setAlwaysOnTop(true, 'screen-saver')
+    if (this.protect) win.setContentProtection(true)
     win.webContents.on('will-navigate', (e) => e.preventDefault())
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('did-finish-load', () => {

@@ -30,8 +30,16 @@ const FALLBACKS: Record<AnimName, AnimName[]> = {
   dance: ['purr', 'sit'],
   hang: ['dangle', 'fall', 'sit'],
   climb: ['crouch', 'sit'],
-  kick: ['roll', 'sit']
+  kick: ['roll', 'sit'],
+  groom: ['blink', 'sit'],
+  scratch: ['blink', 'sit'],
+  knead: ['purr', 'sit'],
+  loaf: ['sleep', 'sit']
 }
+
+/** How big the cat is drawn: screen pixels per art pixel (before Windows display scaling). */
+export const SIZES = { small: 2, medium: 3, large: 4 } as const
+export type CatSize = keyof typeof SIZES
 
 export function resolveAnim(pet: PetConfig, name: AnimName): { name: AnimName; def: AnimDef } {
   for (const n of [name, ...FALLBACKS[name]]) {

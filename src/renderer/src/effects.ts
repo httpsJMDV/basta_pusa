@@ -22,6 +22,11 @@ const BUBBLE = [
   '.......k.......'
 ]
 const FISH = ['..ffff..f', '.ffffffff', 'fkffffff.', '.ffffffff', '..ffff..f']
+/** "Take a break": a glass of water. */
+const GLASS = ['.kkkkkkk.', '.kaaAaak.', '.kaAaaak.', '.kaaaaak.', '..kkkkk..']
+/** "Go to bed": a crescent moon and a little star. */
+const MOON = ['...mmm..s', '..mm.....', '..mm...s.', '..mm.....', '...mmm...']
+const ICONS = { food: FISH, break: GLASS, sleep: MOON }
 const BOWL_FULL = ['...cccccc...', '.kcccccccck.', 'kbllbbbbbbbk', '.kbbbbbbbbk.', '..kkkkkkkk..']
 const BOWL_EMPTY = ['............', '.kddddddddk.', 'kbllbbbbbbbk', '.kbbbbbbbbk.', '..kkkkkkkk..']
 const COLORS: Record<string, number> = {
@@ -33,7 +38,11 @@ const COLORS: Record<string, number> = {
   c: 0x9b5f3a,
   d: 0x3d4f7a,
   b: 0x5b8bd0,
-  l: 0x9cc0ee
+  l: 0x9cc0ee,
+  a: 0x6fbff0,
+  A: 0xd8f1ff,
+  m: 0xf5c842,
+  s: 0xf5c842
 }
 
 /**
@@ -164,17 +173,26 @@ export const heartStyle: ParticleStyle = {
 export class FoodBubble {
   private g: Graphics | null = null
   private px = 0
+  private icon: keyof typeof ICONS = 'food'
 
   constructor(private readonly layer: Container) {}
 
-  update(show: boolean, x: number, y: number, scale: number, t: number): void {
+  update(
+    show: boolean,
+    x: number,
+    y: number,
+    scale: number,
+    t: number,
+    icon: keyof typeof ICONS = 'food'
+  ): void {
     const cycle = t % 9000
     const visible = show && cycle < 3500
     const px = Math.max(2, Math.round(scale * 0.8))
-    if (visible && (!this.g || this.px !== px)) {
+    if (visible && (!this.g || this.px !== px || this.icon !== icon)) {
       this.g?.destroy()
-      this.g = drawPixels(overlay(BUBBLE, FISH, 3, 2), px)
+      this.g = drawPixels(overlay(BUBBLE, ICONS[icon], 3, 2), px)
       this.px = px
+      this.icon = icon
       this.layer.addChild(this.g)
     }
     if (!this.g) return

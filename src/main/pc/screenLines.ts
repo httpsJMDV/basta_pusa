@@ -42,7 +42,8 @@ const MIN_SEEN = 0.6
  */
 export function findLines(img: Bitmap, o: FindOptions): Line[] {
   const { data, width, height } = img
-  const threshold = (o.threshold ?? 11) * 3 // compared as a sum over the three colours
+  // Strong enough that JM can see it too: no hanging off lines nobody can see.
+  const threshold = (o.threshold ?? 16) * 3 // compared as a sum over the three colours
   const [r0, r1] = o.rows ?? [0, height]
   const ignore = (o.ignore ?? []).map((r) => ({
     x0: Math.floor(r.x),
@@ -181,4 +182,79 @@ export function findWalls(img: Bitmap, o: FindOptions): Wall[] {
     { data: turned, width: height, height: width },
     { ...o, ignore, rows: undefined }
   ).map((l) => ({ x: l.y, y0: l.x0, y1: l.x1 }))
+}
+
+/** Block size for spotting movement between two looks, in bitmap pixels. */
+const BLOCK = 16
+
+/**
+ * The playing video: the biggest patch of the screen that changed between two looks (a
+ * video keeps changing; a page around it does not). Null when nothing that big moved.
+ */
+export function findMovingBox(
+  before: Bitmap,
+  now: Bitmap,
+  o: { minWidth: number; minHeight: number; ignore?: Rect[] }
+): Rect | null {
+  if (before.width !== now.width || before.height !== now.height) return null
+  const cols = Math.floor(now.width / BLOCK)
+  const rows = Math.floor(now.height / BLOCK)
+  const changed = new Uint8Array(cols * rows)
+  const ignored = (x: number, y: number): boolean =>
+    (o.ignore ?? []).some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+  for (let by = 0; by < rows; by++)
+    for (let bx = 0; bx < cols; bx++) {
+      const cx = bx * BLOCK + BLOCK / 2
+      const cy = by * BLOCK + BLOCK / 2
+      if (ignored(cx, cy)) continue // the cat itself moves; that is not a video
+      let diff = 0
+      let n = 0
+      for (let y = by * BLOCK; y < (by + 1) * BLOCK; y += 4)
+        for (let x = bx * BLOCK; x < (bx + 1) * BLOCK; x += 4) {
+          const i = (y * now.width + x) * 4
+          diff +=
+            Math.abs(now.data[i] - before.data[i]) +
+            Math.abs(now.data[i + 1] - before.data[i + 1]) +
+            Math.abs(now.data[i + 2] - before.data[i + 2])
+          n++
+        }
+      if (diff / n > 24) changed[by * cols + bx] = 1
+    }
+  // The biggest group of changed blocks touching each other.
+  const seen = new Uint8Array(cols * rows)
+  let best: { x0: number; y0: number; x1: number; y1: number; count: number } | null = null
+  for (let start = 0; start < changed.length; start++) {
+    if (!changed[start] || seen[start]) continue
+    const box = { x0: cols, y0: rows, x1: 0, y1: 0, count: 0 }
+    const stack = [start]
+    seen[start] = 1
+    while (stack.length) {
+      const k = stack.pop()!
+      const x = k % cols
+      const y = Math.floor(k / cols)
+      box.count++
+      box.x0 = Math.min(box.x0, x)
+      box.y0 = Math.min(box.y0, y)
+      box.x1 = Math.max(box.x1, x)
+      box.y1 = Math.max(box.y1, y)
+      for (const [nx, ny] of [
+        [x + 1, y],
+        [x - 1, y],
+        [x, y + 1],
+        [x, y - 1]
+      ]) {
+        const nk = ny * cols + nx
+        if (nx < 0 || ny < 0 || nx >= cols || ny >= rows || seen[nk] || !changed[nk]) continue
+        seen[nk] = 1
+        stack.push(nk)
+      }
+    }
+    if (!best || box.count > best.count) best = box
+  }
+  if (!best) return null
+  const width = (best.x1 - best.x0 + 1) * BLOCK
+  const height = (best.y1 - best.y0 + 1) * BLOCK
+  const filled = best.count / ((best.x1 - best.x0 + 1) * (best.y1 - best.y0 + 1))
+  if (width < o.minWidth || height < o.minHeight || filled < 0.45) return null
+  return { x: best.x0 * BLOCK, y: best.y0 * BLOCK, width, height }
 }

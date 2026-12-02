@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SteadyLines, findLines, findWalls, type Bitmap } from './screenLines'
+import { SteadyLines, findLines, findMovingBox, findWalls, type Bitmap } from './screenLines'
 
 /** A width x height image filled with one grey, with helpers to paint on it. */
 function image(
@@ -101,5 +101,34 @@ describe('findWalls', () => {
     expect(walls).toHaveLength(1)
     expect(walls[0]).toMatchObject({ y0: 40, y1: 260 })
     expect(Math.abs(walls[0].x - 120)).toBeLessThanOrEqual(1)
+  })
+})
+
+describe('findMovingBox', () => {
+  const frame = (w: number, h: number, paint: (x: number, y: number) => number): Bitmap => {
+    const data = new Uint8Array(w * h * 4)
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) data.fill(paint(x, y), (y * w + x) * 4, (y * w + x) * 4 + 3)
+    return { data, width: w, height: h }
+  }
+
+  it('finds the playing video: the big patch that changed', () => {
+    const page = (_x: number, y: number): number => (y < 30 ? 200 : 40)
+    const a = frame(640, 400, page)
+    const b = frame(640, 400, (x, y) =>
+      x >= 96 && x < 416 && y >= 64 && y < 240 ? (x * 7 + y * 3) % 255 : page(x, y)
+    )
+    const box = findMovingBox(a, b, { minWidth: 200, minHeight: 100 })
+    expect(box).not.toBeNull()
+    expect(box!.x).toBeLessThanOrEqual(96)
+    expect(box!.x + box!.width).toBeGreaterThanOrEqual(400)
+    expect(box!.y + box!.height).toBeGreaterThanOrEqual(224)
+  })
+
+  it('nothing moving, or only something small (a cursor, the cat): no video', () => {
+    const a = frame(640, 400, () => 40)
+    expect(findMovingBox(a, a, { minWidth: 200, minHeight: 100 })).toBeNull()
+    const b = frame(640, 400, (x, y) => (x < 48 && y < 48 ? 255 : 40))
+    expect(findMovingBox(a, b, { minWidth: 200, minHeight: 100 })).toBeNull()
   })
 })

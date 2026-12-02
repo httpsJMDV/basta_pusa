@@ -1,10 +1,13 @@
 import { safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { SIZES } from '../shared/pet'
 import { isSkinChoice } from '../shared/skins'
+import { MISCHIEF_LEVELS, REMINDER_MINUTES } from '../shared/types'
 import type { PetProfile, Prefs, SoulCard } from '../shared/types'
 import { EMPTY_MEMORY, type SoulMemory } from './soul/soul'
 import { upgradeProfile } from './soul/profile'
+import { cleanBirthday, cleanVolume } from '../shared/prefs'
 import { journalFrom, type JournalData } from './soul/journal'
 
 interface SettingsFile {
@@ -14,6 +17,8 @@ interface SettingsFile {
   /** Groq keys, encrypted with Windows' own protection (DPAPI) via Electron's safeStorage. */
   keys: { key1?: string; key2?: string }
   prefs: Prefs
+  /** Little things to remember between runs: the last day it said good morning, and so on. */
+  marks?: Record<string, string>
 }
 
 export type KeySlot = 'key1' | 'key2'
@@ -50,9 +55,35 @@ export class Settings {
         sounds: saved?.prefs?.sounds !== false,
         mischief: saved?.prefs?.mischief !== false,
         skin: isSkinChoice(saved?.prefs?.skin) ? saved.prefs.skin : 'classic',
-        startWithWindows: saved?.prefs?.startWithWindows !== false
-      }
+        startWithWindows: saved?.prefs?.startWithWindows !== false,
+        // On by default for anyone who asked the cat for "reminders to rest and sleep".
+        reminders:
+          saved?.prefs?.reminders ??
+          (saved?.profile?.reasons ?? []).includes('reminders to rest and sleep'),
+        quietNights: saved?.prefs?.quietNights !== false,
+        size: saved?.prefs?.size && saved.prefs.size in SIZES ? saved.prefs.size : 'medium',
+        volume: cleanVolume(saved?.prefs?.volume),
+        reminderMinutes: REMINDER_MINUTES.includes(saved?.prefs?.reminderMinutes as never)
+          ? saved!.prefs!.reminderMinutes
+          : 50,
+        mischiefLevel: MISCHIEF_LEVELS.includes(saved?.prefs?.mischiefLevel as never)
+          ? saved!.prefs!.mischiefLevel
+          : 'normal',
+        showInShares: saved?.prefs?.showInShares !== false,
+        birthday: cleanBirthday(saved?.prefs?.birthday)
+      },
+      marks: saved?.marks && typeof saved.marks === 'object' ? saved.marks : {}
     }
+  }
+
+  /** Something remembered between runs (null if never set). */
+  mark(name: string): string | null {
+    return this.data.marks?.[name] ?? null
+  }
+
+  setMark(name: string, value: string): void {
+    this.data.marks = { ...this.data.marks, [name]: value }
+    this.save()
   }
 
   get profile(): PetProfile | null {

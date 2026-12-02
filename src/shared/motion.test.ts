@@ -1,8 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { GRAVITY, fallSeconds, isMoving, positionAt } from './motion'
+import { GRAVITY, fallSeconds, isMoving, positionAt, wallSeconds } from './motion'
 import { pixelScale } from './pet'
 
 const cursor = { x: 10, y: 20 }
+
+describe('wallSeconds', () => {
+  const fall = {
+    kind: 'fall' as const,
+    x: 800,
+    y: 0,
+    vy: 0,
+    t0: 0,
+    floorY: 400,
+    minX: 50,
+    maxX: 900
+  }
+  it('says when a sideways throw reaches the side wall before landing', () => {
+    expect(wallSeconds({ ...fall, vx: 500 })).toBeCloseTo(0.2)
+    expect(wallSeconds({ ...fall, vx: -1500 })).toBeCloseTo(0.5)
+  })
+  it('no wall: it lands first, or is barely moving sideways', () => {
+    expect(wallSeconds({ ...fall, vx: -100 })).toBe(Infinity) // lands after ~0.55 s, 55 px on
+    expect(wallSeconds({ ...fall, vx: 90 }, 120)).toBe(Infinity)
+    expect(wallSeconds({ ...fall, vx: 0 })).toBe(Infinity)
+  })
+})
 
 describe('positionAt', () => {
   it('walks in a straight line and stops at the end time', () => {
